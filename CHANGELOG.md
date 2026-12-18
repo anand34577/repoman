@@ -5,6 +5,20 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.9.3]
+
+Security and dependency updates.
+
+### Security
+
+- Built with Go 1.26.12, which fixes vulnerabilities in the HTTP server and client and in multipart parsing.
+- klauspost/compress 1.20.5, which fixes GO-2026-6865.
+
+### Changed
+
+- Updated the other Go and web UI dependencies, including SQLite (modernc.org/sqlite 1.64.0).
+- The container image's web UI is built with Node 26, and the workflows use current GitHub Actions.
+
 ## [1.9.2]
 
 Proxy credentials.
