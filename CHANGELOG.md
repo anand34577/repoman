@@ -5,6 +5,14 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.9.4]
+
+Dependency updates.
+
+### Changed
+
+- Updated klauspost/compress to 1.21.0, golang.org/x/crypto, x/mod and x/sys, and the web UI packages (Vite, icons, fonts).
+
 ## [1.9.3]
 
 Security and dependency updates.
