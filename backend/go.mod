@@ -4,11 +4,11 @@ go 1.26.12
 
 require (
 	github.com/ProtonMail/go-crypto v1.5.2
-	github.com/klauspost/compress v1.20.5
+	github.com/klauspost/compress v1.21.0
 	github.com/ulikunitz/xz v0.5.18
-	golang.org/x/crypto v0.59.0
-	golang.org/x/mod v0.43.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/crypto v0.62.0
+	golang.org/x/mod v0.44.0
+	golang.org/x/sys v0.51.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.64.0
 )
