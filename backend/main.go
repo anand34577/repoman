@@ -175,6 +175,9 @@ func cmdServe(args []string) error {
 	if len(rest) > 0 {
 		return fmt.Errorf("unexpected argument %q (run `repoman help`)", rest[0])
 	}
+	if err := useDataDirForTemp(cfg.DataDir); err != nil {
+		return err
+	}
 	if runningAsService() {
 		return runService(func(ctx context.Context) error { return serve(ctx, cfg) })
 	}
@@ -207,9 +210,6 @@ func serve(ctx context.Context, cfg Config) error {
 		return err
 	}
 	defer closeLog()
-	if err := useDataDirForTemp(cfg.DataDir); err != nil {
-		return err
-	}
 	a, err := newApp(cfg.DataDir)
 	if err != nil {
 		return fmt.Errorf("opening data directory %s: %w", cfg.DataDir, err)
