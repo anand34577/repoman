@@ -312,16 +312,21 @@ func (a *App) deleteRepoAPI(w http.ResponseWriter, r *http.Request, u *User) (an
 	if err != nil {
 		return nil, err
 	}
-	done, err := a.startDrop(repo, u)
+	all, err := a.listRepos()
 	if err != nil {
 		return nil, err
 	}
-	all, _ := a.listRepos()
-	for _, g := range all { // drop from groups
+	for _, g := range all { // first out of its groups: a member left behind would let in a later repository of the same name
 		if i := slices.Index(g.Members, repo.Name); i >= 0 {
 			g.Members = slices.Delete(g.Members, i, i+1)
-			a.saveRepo(g)
+			if err := a.saveRepo(g); err != nil {
+				return nil, err
+			}
 		}
+	}
+	done, err := a.startDrop(repo, u)
+	if err != nil {
+		return nil, err
 	}
 	a.health.Delete(repo.Name)
 	a.forgetNotFound(repo.Name) // a new repository of the same name starts with a clean slate

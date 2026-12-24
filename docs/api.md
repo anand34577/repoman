@@ -163,7 +163,8 @@ Deletes the repository **and all its artifacts**, and removes it from every grou
 
 The repository disappears at once. *204* means its files are gone too; *200* with `{"deleting": true}` means a large
 repository's files are still being removed in the background. Until that is done, creating a repository of the same
-name answers *409*. A restart does not interrupt it for good: the deletion continues.
+name answers *409*. A step that fails, for example because the disk is full, is tried again until it works, and after a
+restart the deletion continues.
 
 ### Maintenance actions · admin
 

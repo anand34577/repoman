@@ -239,7 +239,9 @@ func (a *App) npmPrune(repo *Repo, name string) error {
 			continue
 		}
 		if len(versions) == 0 {
-			a.deleteAssets("id=?", m.ID)
+			if _, err := a.deleteAssets("id=?", m.ID); err != nil {
+				return err
+			}
 			continue
 		}
 		newest, newestT := "", ""
