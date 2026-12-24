@@ -7,10 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -45,11 +45,6 @@ type notification struct {
 	Event                Event
 }
 
-type notifyJob struct {
-	n *Notifier
-	e Event
-}
-
 var notifierKinds = map[string]func(a *App, ctx context.Context, n *Notifier, msg notification) (string, error){
 	"gotify": (*App).sendGotify,
 }
@@ -78,6 +73,10 @@ var eventTitles = map[string]string{
 	"asset.upload":           "Artifact uploaded",
 	"asset.delete":           "Artifact deleted",
 	"component.delete":       "Component deleted",
+	"bulk.delete":            "Artifacts deleted",
+	"package.promote":        "Package promoted",
+	"package.promote.move":   "Package moved to another repository",
+	"cache.warm":             "Cache filled in advance",
 	"npm.publish":            "npm package published",
 	"pypi.upload":            "Python package uploaded",
 	"docker.push":            "Docker image pushed",
@@ -129,9 +128,15 @@ func eventMatches(events, repos []string, e Event) bool {
 	if len(repos) == 0 {
 		return true
 	}
+	targets := []string{e.Target}
+	if strings.HasPrefix(e.Event, "package.promote") { // "source → target"
+		targets = strings.Split(e.Target, " → ")
+	}
 	for _, r := range repos {
-		if e.Target == r || strings.HasPrefix(e.Target, r+"/") {
-			return true
+		for _, t := range targets {
+			if t == r || strings.HasPrefix(t, r+"/") {
+				return true
+			}
 		}
 	}
 	return false
@@ -159,9 +164,7 @@ func (a *App) notifiers(where string, args ...any) ([]*Notifier, error) {
 	return out, rows.Err()
 }
 
-// emitNotifications queues the event for every enabled channel subscribed to it. It never blocks:
-// if the receiving server is so slow that the queue fills up, further notifications are dropped
-// (the audit log still has every event).
+// emitNotifications queues the event for every enabled channel subscribed to it. It never blocks (see outbox).
 func (a *App) emitNotifications(e Event) {
 	if strings.HasPrefix(e.Event, "notifier.") { // a broken channel must not notify about itself
 		return
@@ -174,17 +177,10 @@ func (a *App) emitNotifications(e Event) {
 		if !eventMatches(n.Events, n.Repos, e) {
 			continue
 		}
-		select {
-		case a.notifyQ <- notifyJob{n, e}:
-		default:
-			log.Printf("notification queue full: dropped %s for channel %q", e.Event, n.Name)
-		}
-	}
-}
-
-func (a *App) notifyWorker() {
-	for job := range a.notifyQ {
-		a.notify(job.n, job.e, true)
+		a.outbox.send("notification channel "+strconv.FormatInt(n.ID, 10)+" ("+n.Name+")", func(retry bool) bool {
+			_, ok := a.notify(n, e, retry)
+			return ok
+		})
 	}
 }
 

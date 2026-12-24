@@ -42,10 +42,10 @@ confirm() {
   die "$1 -- no terminal to ask on; run again with --yes to confirm"
 }
 
-# wait_healthy: waits up to 30 seconds for the server to answer.
+# wait_healthy: waits up to two minutes for the server to answer (an upgrade may first rebuild indexes).
 wait_healthy() {
   _i=0
-  while [ "$_i" -lt 30 ]; do
+  while [ "$_i" -lt 120 ]; do
     if RM_CONFIG="${ENVFILE:-/dev/null}" "$BIN" healthcheck >/dev/null 2>&1; then return 0; fi
     _i=$((_i + 1)); sleep 1
   done

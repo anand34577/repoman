@@ -125,9 +125,11 @@ func (a *App) cargoIndex(ctx context.Context, repo *Repo, name string, depth int
 		}
 		seen := map[string]bool{}
 		var out []string
+		var failed error
 		for _, m := range a.members(repo) {
 			lines, err := a.cargoIndex(ctx, m, name, depth+1)
 			if err != nil {
+				failed = outage(failed, err)
 				continue
 			}
 			for _, l := range lines {
@@ -139,7 +141,7 @@ func (a *App) cargoIndex(ctx context.Context, repo *Repo, name string, depth int
 			}
 		}
 		if len(out) == 0 {
-			return nil, errNotFound
+			return nil, orNotFound(failed)
 		}
 		return out, nil
 	}
@@ -228,7 +230,7 @@ func (a *App) cargoPublish(w http.ResponseWriter, r *http.Request, repo *Repo, u
 		entry["features2"], entry["v"] = f2, 2
 	}
 	attrs, _ := json.Marshal(entry)
-	if _, err := a.storeTemp(repo.Name, p, tmp, sha, size, assetMeta{ContentType: "application/gzip", Component: strings.ToLower(m.Name), Version: m.Vers, Uploader: u.Username, Attrs: string(attrs)}); err != nil {
+	if _, err := a.storeTemp(repo.Name, p, tmp, sha, size, assetMeta{ContentType: "application/gzip", Component: strings.ToLower(m.Name), Version: m.Vers, Uploader: u.Username, Attrs: string(attrs), Guard: repo}); err != nil {
 		resolveError(w, err)
 		return
 	}

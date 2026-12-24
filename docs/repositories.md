@@ -66,7 +66,7 @@ Under the repository's **Configuration** tab (administrators):
 |---|---|---|
 | Description | all | Shown in lists |
 | **Offline** | all | Refuse *every* client request with 503 — reads and writes, cached or not. For maintenance or to retire a repository gradually |
-| **Private** | all | Never readable anonymously, even when anonymous access is enabled server-wide |
+| **Private** | all | The repository's own URL always requires signing in, even when anonymous access is enabled server-wide. A group is checked on its own setting: a group that is not private serves its private members' files to everyone who can read the group. Mark the group private as well to require sign-in there |
 | **Allow redeploy** | hosted | Permit overwriting an existing file. Off by default: a published version is immutable, so a build can never silently change. Exceptions that are always allowed: Maven `-SNAPSHOT` paths and `maven-metadata.xml` |
 | **Storage quota (MB)** | hosted | Refuse uploads with *507 Insufficient Storage* once the repository holds this much. 0 = unlimited. The check happens when an upload starts, so the upload that crosses the line still completes |
 | Remote URL, credentials | proxy | The upstream. User name and password are sent as Basic auth; a password alone is sent as a Bearer token (Hugging Face access tokens, private npm registries). *Test connection* checks reachability and credentials before you save |
@@ -93,7 +93,8 @@ even see it), `read`, or `write`. See [security.md](security.md#roles-and-reposi
    unavailable**, a `repository.degraded` event is recorded (and sent to your notification channels), and
    RepoMan leaves the remote alone for 30 seconds between attempts so clients get immediate answers rather
    than each waiting for a timeout. Requests for files that were never cached fail with *502* and a message
-   saying so. When the remote answers again, `repository.recovered` is recorded.
+   saying so; a group answers the same way when no other member has the file, so build tools do not take an
+   outage for a missing package. When the remote answers again, `repository.recovered` is recorded.
 6. **A refusal for a single item** (401/403 — a private or misspelled image, for example) is passed to the
    client as an error and does *not* mark the repository as unavailable.
 
@@ -307,6 +308,7 @@ Good to know:
 - Interrupted pushes leave partial uploads behind; they are removed automatically after 24 hours.
 - `docker search` is not available. The catalog (`/v2/_catalog`) lists the images present in the Docker
   repositories you can read — pushed ones and those already cached by proxies — not everything that exists upstream.
+  The catalog and tag lists support paging with `?n=` and `?last=`.
 
 ## Go modules
 

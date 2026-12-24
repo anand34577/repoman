@@ -6,11 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,7 +50,7 @@ func (a *App) handleDocker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p == "_catalog" {
-		a.dockerCatalog(w, a.readableRepos(u))
+		a.dockerCatalog(w, r, a.readableRepos(u))
 		return
 	}
 
@@ -108,8 +111,22 @@ func (a *App) handleDocker(w http.ResponseWriter, r *http.Request) {
 			dockerErr(w, 404, "NAME_UNKNOWN", "repository name not known")
 			return
 		}
-		writeJSON(w, 200, map[string]any{"name": name, "tags": tags})
+		writeJSON(w, 200, map[string]any{"name": name, "tags": dockerPage(w, r, tags)})
 	}
+}
+
+// dockerMissing answers a pull that found nothing: 404, or a gateway error when an upstream could not be asked.
+func dockerMissing(w http.ResponseWriter, err error, code, msg string) {
+	if isMissing(err) {
+		dockerErr(w, 404, code, msg)
+		return
+	}
+	status := http.StatusBadGateway
+	var he httpErr
+	if errors.As(err, &he) {
+		status = he.code
+	}
+	dockerErr(w, status, "UNAVAILABLE", err.Error())
 }
 
 func (a *App) dockerBlob(w http.ResponseWriter, r *http.Request, repo *Repo, image, digest string) {
@@ -123,7 +140,7 @@ func (a *App) dockerBlob(w http.ResponseWriter, r *http.Request, repo *Repo, ima
 			return
 		}
 		if err != nil {
-			dockerErr(w, 404, "BLOB_UNKNOWN", "blob unknown")
+			dockerMissing(w, err, "BLOB_UNKNOWN", "blob unknown")
 			return
 		}
 		w.Header().Set("Docker-Content-Digest", digest)
@@ -256,7 +273,7 @@ func (a *App) dockerManifest(w http.ResponseWriter, r *http.Request, repo *Repo,
 	case http.MethodGet, http.MethodHead:
 		x, err := a.resolve(r.Context(), repo, prefix+ref, r.Header, 0)
 		if err != nil {
-			dockerErr(w, 404, "MANIFEST_UNKNOWN", "manifest unknown")
+			dockerMissing(w, err, "MANIFEST_UNKNOWN", "manifest unknown")
 			return
 		}
 		w.Header().Set("Docker-Content-Digest", "sha256:"+x.Blob)
@@ -285,8 +302,13 @@ func (a *App) dockerManifest(w http.ResponseWriter, r *http.Request, repo *Repo,
 			return
 		}
 		if !isDigest {
-			meta.Version = ref
+			meta.Version, meta.Guard = ref, repo
 			if _, err := a.putAsset(repo.Name, prefix+ref, bytes.NewReader(data), meta); err != nil {
+				var he httpErr
+				if errors.As(err, &he) { // someone else pushed this tag a moment earlier
+					dockerErr(w, he.code, "DENIED", he.msg)
+					return
+				}
 				dockerErr(w, 500, "UNKNOWN", err.Error())
 				return
 			}
@@ -319,11 +341,14 @@ func (a *App) dockerTags(ctx context.Context, repo *Repo, image string, depth in
 	found := false
 	switch repo.Type {
 	case "hosted":
-		list, _ := a.assetsUnder(repo.Name, image+"/manifests/")
-		for _, x := range list {
-			found = true
-			if x.Version != "" {
-				set[x.Version] = true
+		under, args := prefixWhere(image + "/manifests/")
+		a.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM assets WHERE repo=?`+under+`)`, append([]any{repo.Name}, args...)...).Scan(&found)
+		if rows, err := a.db.Query(`SELECT DISTINCT version FROM assets WHERE repo=? AND component=? AND version!=''`, repo.Name, image); err == nil && found {
+			defer rows.Close()
+			for rows.Next() {
+				var t string
+				rows.Scan(&t)
+				set[t] = true
 			}
 		}
 	case "proxy":
@@ -360,14 +385,36 @@ func (a *App) dockerTags(ctx context.Context, repo *Repo, image string, depth in
 	return out
 }
 
-func (a *App) dockerCatalog(w http.ResponseWriter, readable []string) {
+// dockerPage applies the registry API's ?n= and ?last= to a sorted list and links to the next page.
+func dockerPage(w http.ResponseWriter, r *http.Request, list []string) []string {
+	q := r.URL.Query()
+	if last := q.Get("last"); last != "" {
+		i, found := slices.BinarySearch(list, last)
+		if found {
+			i++
+		}
+		list = list[i:]
+	}
+	if n, err := strconv.Atoi(q.Get("n")); err == nil && n >= 0 && n < len(list) {
+		list = list[:n]
+		if n > 0 {
+			w.Header().Set("Link", "<"+r.URL.Path+"?"+url.Values{"n": {strconv.Itoa(n)}, "last": {list[n-1]}}.Encode()+`>; rel="next"`)
+		}
+	}
+	return list
+}
+
+func (a *App) dockerCatalog(w http.ResponseWriter, r *http.Request, readable []string) {
 	names := []string{}
 	if len(readable) == 0 {
 		writeJSON(w, 200, map[string]any{"repositories": names})
 		return
 	}
-	rows, err := a.db.Query(`SELECT DISTINCT a.repo, a.component FROM assets a JOIN repositories r ON r.name=a.repo
-		WHERE r.format='docker' AND a.component!='' AND a.path LIKE '%/manifests/%' AND a.repo IN (`+placeholders(len(readable))+`) ORDER BY 1, 2`, anySlice(readable)...)
+	// images come from the components table and each needs one (repo, path) lookup for a manifest ('0' follows '/'):
+	// searching all files for manifests reads every row, seconds on a large server
+	rows, err := a.db.Query(`SELECT i.repo, i.component FROM (SELECT repo, name AS component FROM components
+			WHERE repo IN (SELECT name FROM repositories WHERE format='docker') AND repo IN (`+placeholders(len(readable))+`)) i
+		WHERE EXISTS (SELECT 1 FROM assets b WHERE b.repo=i.repo AND b.path>=i.component||'/manifests/' AND b.path<i.component||'/manifests0') ORDER BY 1, 2`, anySlice(readable)...)
 	if err != nil {
 		dockerErr(w, 500, "UNKNOWN", err.Error())
 		return
@@ -378,5 +425,6 @@ func (a *App) dockerCatalog(w http.ResponseWriter, readable []string) {
 		rows.Scan(&repo, &img)
 		names = append(names, repo+"/"+img)
 	}
-	writeJSON(w, 200, map[string]any{"repositories": names})
+	sort.Strings(names)
+	writeJSON(w, 200, map[string]any{"repositories": dockerPage(w, r, names)})
 }

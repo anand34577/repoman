@@ -103,7 +103,7 @@ func (a *App) ingestConda(repo *Repo, body io.Reader, target string, u *User) (*
 	idx["md5"] = hex.EncodeToString(h.Sum(nil))
 	attrs, _ := json.Marshal(idx)
 	x, err := a.storeTemp(repo.Name, p, tmp, sha, size, assetMeta{
-		ContentType: "application/octet-stream", Component: name, Version: ver, Uploader: u.Username, Attrs: string(attrs),
+		ContentType: "application/octet-stream", Component: name, Version: ver, Uploader: u.Username, Attrs: string(attrs), Guard: repo,
 	})
 	if err != nil {
 		return nil, err

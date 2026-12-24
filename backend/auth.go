@@ -243,7 +243,9 @@ func (a *App) readable(u *User) (names []string, all bool) {
 			names = append(names, r.Name)
 		}
 	}
-	return names, len(names) == len(repos)
+	all = len(names) == len(repos)
+	a.dropping.Range(func(_, _ any) bool { all = false; return false }) // files of a repository being deleted are nobody's to see
+	return names, all
 }
 
 // deny answers 401 with a Basic challenge for anonymous callers, else 403.

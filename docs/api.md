@@ -128,7 +128,7 @@ curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{
 | `format`, `type` | all | ✓ | | Fixed after creation |
 | `description` | all | | `""` | |
 | `offline` | all | | `false` | Refuse all client requests |
-| `private` | all | | `false` | Never readable anonymously |
+| `private` | all | | `false` | Its own URL is never readable anonymously. Groups that contain it follow their own setting |
 | `allowRedeploy` | hosted | | `false` | Allow overwriting existing files |
 | `quotaMb` | hosted | | `0` | Storage quota in MB; 0 = unlimited |
 | `distribution` | APT hosted | | `stable` | Lowercase suite name |
@@ -161,6 +161,10 @@ Send the full configuration. `name`, `format`, `type` and `createdAt` in the bod
 
 Deletes the repository **and all its artifacts**, and removes it from every group. Not reversible.
 
+The repository disappears at once. *204* means its files are gone too; *200* with `{"deleting": true}` means a large
+repository's files are still being removed in the background. Until that is done, creating a repository of the same
+name answers *409*. A restart does not interrupt it for good: the deletion continues.
+
 ### Maintenance actions · admin
 
 | Call | Effect |
@@ -189,10 +193,11 @@ One artifact by path: `GET /repositories/{name}/asset?path=<path>` → the artif
 ### Components — `GET /repositories/{name}/components?q=<filter>&sort=<order>` · viewer
 
 Artifacts grouped into components (packages, images, modules) and versions, newest version first. `sort` is
-`name` (default), `updated`, `downloads` or `size`. Paged by component, default limit 1000.
+`name` (default), `updated`, `downloads` or `size`. Paged by component, default limit 1000. `versions` holds the
+newest 100 of `versionCount` versions.
 
 ```json
-[{"name": "com.acme:lib", "assets": 6, "size": 20480, "downloads": 31, "updatedAt": 1760000000,
+[{"name": "com.acme:lib", "assets": 6, "size": 20480, "downloads": 31, "updatedAt": 1760000000, "versionCount": 1,
   "versions": [{"version": "1.1.0", "assets": 3, "size": 10240, "downloads": 30, "updatedAt": 1760000000}]}]
 ```
 
@@ -216,10 +221,18 @@ the number of packages that depend on it, and its downloads per day for 30 days:
 
 ```json
 {"repo": "maven-releases", "component": "com.acme:lib", "version": "1.1.0", "latest": "1.1.0",
- "versions": [ … ], "files": [{"asset": { … }, "sums": {"md5": "…", "sha1": "…", "sha256": "…", "sha512": "…", "signed": true}}],
+ "versionCount": 2, "versions": [ … ], "fileCount": 1, "updatedAt": 1760000000, "files": [{"asset": { … }, "sums": {"md5": "…", "sha1": "…", "sha256": "…", "sha512": "…", "signed": true}}],
  "info": {"description": "…", "licenses": ["Apache-2.0"], "dependencies": [{"name": "org.slf4j:slf4j-api", "version": "2.0.9", "scope": "compile"}]},
  "dependents": 3, "downloadsDaily": [{"day": "2026-10-11", "n": 4}, …], "downloadsTotal": 31}
 ```
+
+`versions` holds the newest 100 and `files` the first 100; `versionCount` and `fileCount` say how many there are, and
+these pages return all of them (paged, default limit 50, `q` filters by version or path):
+`GET /repositories/{name}/package/versions?component=<name>&q=` and
+`GET /repositories/{name}/package/files?component=<name>&version=<v>&q=` (at most 200 files per page).
+
+MD5, SHA-1 and SHA-512 are computed the first time somebody asks and then kept. For files over 32 MB that happens in
+the background: `sums` then holds the SHA-256 and `"pending": true` until the others are ready.
 
 `?brief=1` returns only the version list. `GET /repositories/{name}/dependents?component=<name>` lists the packages
 that declare a dependency on it (paged; only repositories the caller can read). `GET /repositories/{name}/checksums?path=<path>`
@@ -320,7 +333,8 @@ All admin.
 
 | Call | |
 |---|---|
-| `GET /users` | `[{"username": "alice", "email": "a@example.com", "role": "developer", "disabled": false, "createdAt": …, "lastLogin": …}]` |
+| `GET /users?q=&role=` | Paged, default limit 1000. `q` matches name and email, `role` is `viewer`, `developer` or `admin`, `override=<repository>` lists users with their own access level there. `[{"username": "alice", "email": "a@example.com", "role": "developer", "disabled": false, "createdAt": …, "lastLogin": …}]` |
+| `GET /users/stats` | `{"total": 6, "disabled": 1, "admin": 1, "developer": 3, "viewer": 2}` |
 | `POST /users` | Body `{"username", "password", "email", "role"}`. User names: 2–64 chars, letters, digits, `. _ @ -`. Passwords: 8–72 chars. 409 if the name exists |
 | `PUT /users/{name}` | Body `{"email", "role", "disabled", "password"}`. `role` is required; an empty `password` leaves it unchanged. Setting a password or `disabled: true` signs the user out everywhere |
 | `DELETE /users/{name}` | Deletes the account with its tokens and access overrides. Published artifacts are kept |

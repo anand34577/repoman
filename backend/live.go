@@ -262,8 +262,11 @@ func (a *App) downloadLive(ctx context.Context, cancel context.CancelFunc, d *li
 	d.complete = true
 	d.bump()
 	d.mu.Unlock()
-	d.rw.Lock() // readers mid-chunk finish first; afterwards they continue from the stored blob
-	err = f.Close()
+	d.rw.Lock()    // readers mid-chunk finish first; afterwards they continue from the stored blob
+	err = f.Sync() // as in Blobs.Write
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
 	d.f = nil
 	d.rw.Unlock()
 	if err != nil {
