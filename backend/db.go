@@ -208,7 +208,9 @@ func ensureSearchIndex(db *sql.DB) bool {
 }
 
 func openDB(file string) (*sql.DB, error) {
-	dsn := "file:" + filepath.ToSlash(file) + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=synchronous(NORMAL)"
+	// every transaction here writes, so it takes the write lock when it begins and waits its turn: one that starts as a
+	// reader fails at once ("database is locked") when somebody else commits before its first write
+	dsn := "file:" + filepath.ToSlash(file) + "?_txlock=immediate&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=synchronous(NORMAL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -669,12 +671,17 @@ func (a *App) startDrop(repo *Repo, u *User) (<-chan struct{}, error) {
 
 func (a *App) dropRepo(name string, u *User) {
 	defer a.dropping.Delete(name)
-	n := 0
+	n, failed := 0, 0
 	for {
 		start := time.Now()
 		list, err := a.deleteSome(deleteBatch/5, "repo=?", name)
 		if n += len(list); n > deleteBatch { // nobody waits for the rest: leave the disk and the lock to those who upload
 			time.Sleep(time.Since(start))
+		}
+		if err != nil && failed < 10 { // half a minute in all, e.g. for a database locked by a long VACUUM
+			failed++
+			time.Sleep(time.Duration(failed) * 500 * time.Millisecond)
+			continue
 		}
 		if err != nil {
 			log.Printf("deleting repository %s: %v (it continues at the next start)", name, err)
@@ -683,6 +690,7 @@ func (a *App) dropRepo(name string, u *User) {
 		if len(list) == 0 {
 			break
 		}
+		failed = 0
 	}
 	if _, err := a.db.Exec(`DELETE FROM repositories WHERE name=?`, name); err != nil {
 		log.Printf("deleting repository %s: %v (it continues at the next start)", name, err)
