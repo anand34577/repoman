@@ -72,14 +72,16 @@ export interface Asset {
 
 export interface BrowseEntry { name: string; path: string; folder: boolean; count?: number; size?: number; asset?: Asset }
 export interface VersionInfo { version: string; assets: number; size: number; downloads: number; updatedAt: number }
-export interface Component { name: string; versions: VersionInfo[]; assets: number; size: number; downloads: number; updatedAt: number }
+/** versions holds the newest 100; versionCount says how many there are. */
+export interface Component { name: string; versions: VersionInfo[]; versionCount: number; assets: number; size: number; downloads: number; updatedAt: number }
 export interface PkgDep { name: string; version?: string; scope?: string; optional?: boolean }
 export interface PkgInfo { description?: string; url?: string; licenses?: string[]; scm?: string; developers?: string[]; readme?: string; dependencies: PkgDep[] }
-export interface FileSums { md5?: string; sha1?: string; sha256: string; sha512?: string; signed: boolean }
+export interface FileSums { md5?: string; sha1?: string; sha256: string; sha512?: string; signed: boolean; pending?: boolean }
+export interface PackageFile { asset: Asset; sums: FileSums }
 export interface DayCount { day: string; n: number }
 export interface PackageView {
   repo: string; format: Format; component: string; version: string; latest: string
-  versions: VersionInfo[]; files: { asset: Asset; sums: FileSums }[]; info: PkgInfo
+  versions: VersionInfo[]; versionCount: number; files: PackageFile[]; fileCount: number; updatedAt: number; info: PkgInfo // the newest versions and first files; the rest are paged
   dependents: number; downloadsDaily: DayCount[]; downloadsTotal: number
 }
 export interface Dependent { repo: string; component: string; version: string; depVersion: string; scope: string }
@@ -90,6 +92,7 @@ export interface StorageReport {
   physical: number; logical: number; reclaimable?: number; orphans?: number
 }
 
+export interface UserStats { total: number; disabled: number; admin: number; developer: number; viewer: number }
 export interface Token { id: number; name: string; scope: TokenScope; createdAt: number; expiresAt: number; lastUsed: number }
 export interface Settings { anonymousAccess: boolean; baseUrl: string; banner: string; auditRetentionDays: number }
 export interface AuditEvent { id: number; ts: number; username: string; action: string; target: string; detail: string }
@@ -251,6 +254,7 @@ export function useApi<T>(path: string | null) {
   const [data, setData] = useState<T | undefined>(() => hit()?.data)
   const [total, setTotal] = useState<number | undefined>(() => hit()?.total)
   const [error, setError] = useState<string>()
+  const [status, setStatus] = useState<number>() // HTTP status of the failure; 0 when the server was not reached
   const [loading, setLoading] = useState(path !== null)
   const latest = useRef(0)
   const run = useCallback((fresh: boolean) => {
@@ -258,8 +262,8 @@ export function useApi<T>(path: string | null) {
     const id = ++latest.current
     setLoading(true)
     return load<T>(path, fresh)
-      .then((r) => { if (id === latest.current) { setData(r.data); setTotal(r.total); setError(undefined) } })
-      .catch((e: Error) => { if (id === latest.current) setError(e.message) })
+      .then((r) => { if (id === latest.current) { setData(r.data); setTotal(r.total); setError(undefined); setStatus(undefined) } })
+      .catch((e: Error) => { if (id === latest.current) { setError(e.message); setStatus(e instanceof ApiError ? e.status : undefined) } })
       .finally(() => { if (id === latest.current) setLoading(false) })
   }, [path])
   const reload = useCallback(() => run(true), [run])
@@ -268,5 +272,5 @@ export function useApi<T>(path: string | null) {
     if (seen) { setData(seen.data); setTotal(seen.total) }
     run(false)
   }, [run]) // eslint-disable-line react-hooks/exhaustive-deps
-  return { data, total, error, loading, reload, setData }
+  return { data, total, error, status, loading, reload, setData }
 }

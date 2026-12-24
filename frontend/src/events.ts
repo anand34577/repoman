@@ -1,8 +1,8 @@
 /** Audit events, grouped for the webhook and notification pickers. Patterns ending in * match a prefix. */
 export const EVENT_GROUPS = [
   { group: 'Health', items: ['repository.degraded', 'repository.recovered', 'repository.quota', 'task.failed', 'system.start'] },
-  { group: 'Artifacts', items: ['asset.upload', 'asset.delete', 'component.delete', 'npm.publish', 'pypi.upload', 'docker.push', 'docker.delete', 'go.upload', 'apt.upload', 'yum.upload', 'conda.upload', 'cargo.publish', 'pub.publish', 'alpine.upload', 'lfs.upload'] },
-  { group: 'Repositories', items: ['repository.create', 'repository.update', 'repository.delete', 'repository.permissions', 'repository.reindex', 'cleanup', 'cache.invalidate'] },
+  { group: 'Artifacts', items: ['asset.upload', 'asset.delete', 'component.delete', 'bulk.delete', 'package.promote', 'package.promote.move', 'npm.publish', 'pypi.upload', 'docker.push', 'docker.delete', 'go.upload', 'apt.upload', 'yum.upload', 'conda.upload', 'cargo.publish', 'pub.publish', 'alpine.upload', 'lfs.upload'] },
+  { group: 'Repositories', items: ['repository.create', 'repository.update', 'repository.delete', 'repository.permissions', 'repository.reindex', 'cleanup', 'cache.invalidate', 'cache.warm'] },
   {
     group: 'Security', items: ['login', 'login.failed', 'login.lockout', 'oidc.login', 'oidc.login.failed', 'oidc.link', 'oidc.unlink', 'password.change', 'password.reset',
       'user.create', 'user.update', 'user.delete', 'token.create', 'token.delete', 'settings.update', 'config.import', 'config.export'],

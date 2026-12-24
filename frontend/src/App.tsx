@@ -1,14 +1,14 @@
 import {
   ActionIcon, Alert, AppShell, Avatar, Burger, Button, Center, Divider, Group, Kbd, Loader, Menu, NavLink, Paper, PasswordInput,
-  ScrollArea, SimpleGrid, Stack, Text, TextInput, ThemeIcon, Title, Tooltip, UnstyledButton, useComputedColorScheme, useMantineColorScheme,
+  ScrollArea, SimpleGrid, Stack, Text, TextInput, ThemeIcon, Title, Tooltip, UnstyledButton, useMantineColorScheme,
 } from '@mantine/core'
-import { useDebouncedValue, useDisclosure, useHotkeys } from '@mantine/hooks'
+import { useDebouncedValue, useDisclosure, useHotkeys, useLocalStorage } from '@mantine/hooks'
 import { Spotlight, spotlight, type SpotlightActionGroupData } from '@mantine/spotlight'
 import {
   IconActivity, IconBell, IconBook, IconChartAreaLine, IconPackage, IconLogin2, IconBox, IconChevronDown, IconClockPlay, IconDatabase, IconKey, IconLayoutDashboard, IconLogout,
-  IconMoon, IconPlus, IconSearch, IconSettings, IconShieldLock, IconSpeakerphone, IconSun, IconUsers, IconWebhook,
+  IconCheck, IconDeviceDesktop, IconLayoutSidebar, IconMoon, IconPlus, IconSearch, IconSettings, IconShieldLock, IconSpeakerphone, IconSun, IconUsers, IconWebhook,
 } from '@tabler/icons-react'
-import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState, type FormEvent } from 'react'
+import { createContext, lazy, Suspense, useContext, useEffect, useState, type FormEvent } from 'react'
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { notifications } from '@mantine/notifications'
 import { api, clearApiCache, useApi, type Asset, type OidcPublic, type Repo, type Settings, type User } from './api'
@@ -60,13 +60,17 @@ export default function App() {
   return <Shell user={user} logout={() => api('/auth/logout', { method: 'POST' }).catch(() => undefined).finally(() => setUser(null))} />
 }
 
+const themes = [
+  { value: 'light', label: 'Light', icon: IconSun }, { value: 'dark', label: 'Dark', icon: IconMoon }, { value: 'auto', label: 'System', icon: IconDeviceDesktop },
+] as const
+
 function Brand({ compact }: { compact?: boolean }) {
   return (
     <Group gap="xs" wrap="nowrap">
-      <div className="brand-mark"><IconBox size={20} /></div>
-      <div>
-        <Text fw={700} lh={1.1}>RepoMan</Text>
-        <Text size="xs" c="dimmed" lh={1.1} visibleFrom={compact ? 'xs' : undefined}>Repository Manager</Text>
+      <div className="brand-mark"><IconBox size={18} /></div>
+      <div className="brand-name">
+        <Text fw={600} lh={1.2}>RepoMan</Text>
+        {!compact && <Text size="xs" c="dimmed" lh={1.2}>Repository Manager</Text>}
       </div>
     </Group>
   )
@@ -76,13 +80,11 @@ function Shell({ user, logout }: { user: User; logout: () => void }) {
   const [opened, { toggle, close }] = useDisclosure()
   const { pathname } = useLocation()
   const navigate = useNavigate()
-  const { setColorScheme } = useMantineColorScheme()
-  const scheme = useComputedColorScheme('light')
+  const { colorScheme, setColorScheme } = useMantineColorScheme()
+  const [collapsed, setCollapsed] = useLocalStorage({ key: 'rm-sidebar-collapsed', defaultValue: false, getInitialValueInEffect: false })
   const settings = useApi<Settings>('/settings')
   const repos = useApi<Repo[]>('/repositories')
-  const [q, setQ] = useState('')
   const [bannerHidden, setBannerHidden] = useState<string>()
-  const searchRef = useRef<HTMLInputElement>(null)
   const isAdmin = user.role === 'admin'
   // the palette also finds packages: what is typed is searched on the server (debounced), grouped by package and version
   const [paletteQuery, setPaletteQuery] = useState('')
@@ -94,7 +96,7 @@ function Shell({ user, logout }: { user: User; logout: () => void }) {
     api<Asset[]>(`/search?q=${encodeURIComponent(dq)}&limit=40&sort=downloads`).then((r) => { if (!stale) setHits(r) }).catch(() => { if (!stale) setHits([]) })
     return () => { stale = true }
   }, [dq])
-  useHotkeys([['/', () => searchRef.current?.focus()]])
+  useHotkeys([['/', () => spotlight.open()]])
 
   const sections = [
     {
@@ -130,9 +132,15 @@ function Shell({ user, logout }: { user: User; logout: () => void }) {
       group: 'Actions', actions: [
         ...(isAdmin ? [{ id: 'new-repo', label: 'Create repository', description: 'Guided setup for a hosted, proxy or group repository', leftSection: <IconPlus size={18} />, onClick: () => navigate('/repositories/new') }] : []),
         { id: 'new-token', label: 'Create API token', description: 'For Maven, npm, pip, Docker, CI…', leftSection: <IconKey size={18} />, onClick: () => navigate('/account?new=1') },
-        { id: 'theme', label: `Switch to ${scheme === 'dark' ? 'light' : 'dark'} theme`, leftSection: scheme === 'dark' ? <IconSun size={18} /> : <IconMoon size={18} />, onClick: () => setColorScheme(scheme === 'dark' ? 'light' : 'dark') },
+        ...themes.filter((t) => t.value !== colorScheme).map((t) => ({ id: 'theme-' + t.value, label: `Use ${t.label.toLowerCase()} theme`, leftSection: <t.icon size={18} />, onClick: () => setColorScheme(t.value) })),
       ],
     },
+    ...(paletteQuery.trim() ? [{
+      group: 'Search', actions: [{
+        id: 'search-all', label: `Search all artifacts for “${paletteQuery.trim()}”`, description: 'Names, paths, versions and checksums', keywords: [paletteQuery],
+        leftSection: <IconSearch size={18} />, onClick: () => navigate(`/search?q=${encodeURIComponent(paletteQuery.trim())}`),
+      }],
+    }] : []),
     ...(hits.length ? [{
       group: 'Packages and artifacts', actions: [...new Map(hits.map((h) => [h.component ? `${h.repo}\u0000${h.component}\u0000${h.version}` : h.id, h])).values()].slice(0, 8).map((h) => ({
         id: 'hit-' + h.id, label: h.component ? `${h.component}${h.version ? ' ' + h.version : ''}` : h.path.split('/').pop()!, description: `${h.repo}${h.component ? '' : ' · ' + h.path}`,
@@ -148,39 +156,47 @@ function Shell({ user, logout }: { user: User; logout: () => void }) {
     },
   ]
 
+  const ThemeIconNow = themes.find((t) => t.value === colorScheme)!.icon
   const ctx: AppCtx = { user, logout, settings: settings.data, reloadSettings: settings.reload, reloadRepos: repos.reload }
 
   return (
     <AuthContext.Provider value={ctx}>
       <Spotlight actions={spotlightActions} nothingFound="Nothing found" highlightQuery limit={12} shortcut={['mod + K']}
         onSpotlightOpen={repos.reload} scrollable maxHeight={420} onQueryChange={setPaletteQuery}
-        searchProps={{ leftSection: <IconSearch size={18} />, placeholder: 'Jump to a page, repository, package or action…' }} />
+        searchProps={{ leftSection: <IconSearch size={18} />, placeholder: 'Jump to a page, repository or package, or search artifacts…' }} />
       <a href="#main" className="skip-link">Skip to content</a>
-      <AppShell header={{ height: 60 }} navbar={{ width: 256, breakpoint: 'sm', collapsed: { mobile: !opened } }} padding={{ base: 'md', sm: 'xl' }}>
-        <AppShell.Header px="md" className="app-header">
+      <AppShell layout="alt" header={{ height: 56 }} navbar={{ width: { base: 240, sm: collapsed ? 60 : 240 }, breakpoint: 'sm', collapsed: { mobile: !opened } }}
+        padding={{ base: 'md', sm: 'xl' }} transitionDuration={150}>
+        <AppShell.Header px={{ base: 'md', sm: 'xl' }} className="app-header">
           <Group h="100%" justify="space-between" wrap="nowrap">
-            <Group wrap="nowrap">
-              <Burger opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" aria-label="Toggle navigation" />
+            <Group wrap="nowrap" hiddenFrom="sm">
+              <Burger opened={opened} onClick={toggle} size="sm" aria-label="Toggle navigation" />
               <Link to="/" aria-label="RepoMan dashboard" style={{ textDecoration: 'none', color: 'inherit' }}><Brand compact /></Link>
             </Group>
-            <Group gap="sm" wrap="nowrap">
-              <form role="search" onSubmit={(e) => { e.preventDefault(); navigate(`/search?q=${encodeURIComponent(q.trim())}`); setQ(''); searchRef.current?.blur() }}>
-                <TextInput ref={searchRef} placeholder="Search artifacts" leftSection={<IconSearch size={16} />} value={q}
-                  rightSection={<Kbd size="xs">/</Kbd>} onChange={(e) => setQ(e.currentTarget.value)} visibleFrom="md" w={260} radius="xl" aria-label="Search artifacts" />
-              </form>
-              <ActionIcon variant="default" size="lg" radius="xl" hiddenFrom="sm" onClick={spotlight.open} aria-label="Search and jump to">
-                <IconSearch size={18} />
-              </ActionIcon>
-              <Tooltip label="Command palette">
-                <Button variant="default" radius="xl" size="sm" onClick={spotlight.open} visibleFrom="sm" leftSection={<IconSearch size={14} />}
-                  rightSection={<Kbd size="xs">{MOD_KEY} K</Kbd>} c="dimmed" fw={400}>Go to…</Button>
-              </Tooltip>
-              <Tooltip label={`Switch to ${scheme === 'dark' ? 'light' : 'dark'} theme`}>
-                <ActionIcon variant="default" size="lg" radius="xl" aria-label="Toggle theme"
-                  onClick={() => setColorScheme(scheme === 'dark' ? 'light' : 'dark')}>
-                  {scheme === 'dark' ? <IconSun size={18} /> : <IconMoon size={18} />}
+            <Group visibleFrom="sm" gap="sm" wrap="nowrap" flex={1}>
+              <Tooltip label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
+                <ActionIcon variant="subtle" color="gray" size="lg" ml={-8} onClick={() => setCollapsed((c) => !c)} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
+                  <IconLayoutSidebar size={18} />
                 </ActionIcon>
               </Tooltip>
+              <UnstyledButton className="command-bar" onClick={spotlight.open}>
+                <IconSearch size={16} /><span>Go to a package, repository or page</span><Kbd size="xs">{MOD_KEY} K</Kbd>
+              </UnstyledButton>
+            </Group>
+            <Group gap="xs" wrap="nowrap">
+              <ActionIcon variant="subtle" color="gray" size="lg" hiddenFrom="sm" onClick={spotlight.open} aria-label="Search and jump to">
+                <IconSearch size={18} />
+              </ActionIcon>
+              <Menu position="bottom-end">
+                <Menu.Target>
+                  <ActionIcon variant="subtle" color="gray" size="lg" aria-label="Theme"><ThemeIconNow size={18} /></ActionIcon>
+                </Menu.Target>
+                <Menu.Dropdown miw={150}>
+                  {themes.map((t) => (
+                    <Menu.Item key={t.value} leftSection={<t.icon size={16} />} rightSection={t.value === colorScheme && <IconCheck size={14} aria-label="selected" />} onClick={() => setColorScheme(t.value)}>{t.label}</Menu.Item>
+                  ))}
+                </Menu.Dropdown>
+              </Menu>
               <Menu position="bottom-end" withArrow>
                 <Menu.Target>
                   <UnstyledButton aria-label="Account menu">
@@ -210,21 +226,23 @@ function Shell({ user, logout }: { user: User; logout: () => void }) {
           </Group>
         </AppShell.Header>
 
-        <AppShell.Navbar p="sm" className="app-navbar" aria-label="Main navigation">
-          <AppShell.Section grow component={ScrollArea}>
+        <AppShell.Navbar className="app-navbar" data-collapsed={collapsed || undefined} aria-label="Main navigation">
+          <div className="nav-brand">
+            <Link to="/" onClick={close} aria-label="RepoMan dashboard" style={{ textDecoration: 'none', color: 'inherit' }}><Brand compact /></Link>
+            <Burger opened onClick={close} hiddenFrom="sm" size="sm" aria-label="Close navigation" />
+          </div>
+          <AppShell.Section grow component={ScrollArea} px="xs" pt="xs">
             {sections.map((s) => (
               <Stack gap={2} key={s.label} mb="md">
-                <Text fw={600} c="dimmed" tt="uppercase" px="sm" mb={4} className="nav-section-label">{s.label}</Text>
+                <Text fw={500} c="dimmed" px="sm" mb={2} className="nav-section-label">{s.label}</Text>
                 {s.items.map((n) => (
-                  <NavLink key={n.to} component={Link} to={n.to} label={n.label} className="nav-link"
-                    leftSection={<n.icon size={18} stroke={1.7} />} active={active(n.to)} onClick={close} />
+                  <Tooltip key={n.to} label={n.label} position="right" disabled={!collapsed}>
+                    <NavLink component={Link} to={n.to} label={n.label} aria-label={n.label} aria-current={active(n.to) ? 'page' : undefined} className="nav-link"
+                      leftSection={<n.icon size={18} stroke={1.7} />} active={active(n.to)} onClick={close} />
+                  </Tooltip>
                 ))}
               </Stack>
             ))}
-          </AppShell.Section>
-          <AppShell.Section className="nav-footer">
-            <Divider mb="sm" />
-            <Text size="xs" c="dimmed" px="sm">Press <Kbd size="xs">{MOD_KEY}</Kbd> + <Kbd size="xs">K</Kbd> to jump anywhere</Text>
           </AppShell.Section>
         </AppShell.Navbar>
 
@@ -295,7 +313,7 @@ function Login({ onLogin }: { onLogin: (u: User) => void }) {
 
   return (
     <div className="login-bg">
-      <Paper withBorder shadow="xl" w="100%" maw={900} radius="xl" style={{ overflow: 'hidden' }}>
+      <Paper withBorder shadow="lg" w="100%" maw={900} radius="lg" style={{ overflow: 'hidden' }}>
         <SimpleGrid cols={{ base: 1, sm: 2 }} spacing={0}>
           <Stack p={40} gap="xl" className="login-side" visibleFrom="sm" justify="space-between">
             <Brand />

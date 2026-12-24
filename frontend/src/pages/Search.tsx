@@ -1,11 +1,11 @@
-import { ActionIcon, Anchor, Badge, Button, Card, Group, Loader, Popover, Select, Skeleton, Table, Text, TextInput } from '@mantine/core'
+import { Anchor, Button, Card, Group, Loader, Popover, Select, Skeleton, Table, Text, TextInput } from '@mantine/core'
 import { useDebouncedValue } from '@mantine/hooks'
 import { IconBookmark, IconSearch, IconSearchOff, IconX } from '@tabler/icons-react'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, useApi, type Asset, type Repo, type SavedSearch } from '../api'
-import { FORMATS } from '../formats'
-import { EmptyState, formatBytes, FormatBadge, LoadError, MAX_COUNT, notifyError, notifyOk, PageHeader, Pager, usePaging, When } from '../util'
+import { FORMATS, FormatIcon } from '../formats'
+import { EmptyState, formatBytes, LoadError, MAX_COUNT, notifyError, notifyOk, PageHeader, Pager, usePaging, When } from '../util'
 import { assetLink, packageLink } from '../links'
 
 const sorts = [
@@ -71,10 +71,10 @@ export default function Search() {
           </Popover.Dropdown>
         </Popover>
         {saved.data?.map((s) => (
-          <Badge key={s.id} size="lg" variant={s.query === currentQuery ? 'filled' : 'light'} radius="sm" style={{ textTransform: 'none', cursor: 'pointer' }}
-            rightSection={<ActionIcon size="xs" variant="transparent" color="inherit" aria-label={`Delete saved search ${s.name}`} onClick={(e) => { e.stopPropagation(); forget(s) }}><IconX size={12} /></ActionIcon>}
-            onClick={() => setParams(new URLSearchParams(s.query))} role="button" tabIndex={0}
-            onKeyDown={(e) => { if (e.key === 'Enter') setParams(new URLSearchParams(s.query)) }}>{s.name}</Badge>
+          <Button.Group key={s.id}>
+            <Button size="compact-sm" fw={500} variant={s.query === currentQuery ? 'filled' : 'light'} onClick={() => setParams(new URLSearchParams(s.query))}>{s.name}</Button>
+            <Button size="compact-sm" px={5} variant={s.query === currentQuery ? 'filled' : 'light'} aria-label={`Delete saved search ${s.name}`} onClick={() => forget(s)}><IconX size={13} /></Button>
+          </Button.Group>
         ))}
         <Text size="xs" c="dimmed" ml="auto">Operators: <code>version:</code> <code>repo:</code> <code>format:</code> <code>uploader:</code> <code>sha256:</code></Text>
       </Group>
@@ -86,7 +86,7 @@ export default function Search() {
       )}
       <Card padding={0}>
         <Table.ScrollContainer minWidth={760}>
-          <Table highlightOnHover horizontalSpacing="md" style={{ opacity: loading && data ? 0.6 : 1, transition: 'opacity 150ms' }} aria-busy={loading}>
+          <Table highlightOnHover verticalSpacing={10} horizontalSpacing="md" style={{ opacity: loading && data ? 0.6 : 1, transition: 'opacity 150ms' }} aria-busy={loading}>
             <Table.Thead>
               <Table.Tr><Table.Th>Component</Table.Th><Table.Th>Version</Table.Th><Table.Th>Path</Table.Th><Table.Th>Repository</Table.Th><Table.Th ta="right">Size</Table.Th><Table.Th>Updated</Table.Th></Table.Tr>
             </Table.Thead>
@@ -99,8 +99,8 @@ export default function Search() {
                   <Table.Td><Anchor component={Link} to={assetLink(a)} size="xs" ff="monospace" c="dimmed" style={{ wordBreak: 'break-all' }}>{a.path}</Anchor></Table.Td>
                   <Table.Td>
                     <Group gap={6} wrap="nowrap">
-                      {formatOf[a.repo] && <FormatBadge format={formatOf[a.repo]} />}
-                      <Anchor component={Link} to={`/repositories/${a.repo}`} size="sm">{a.repo}</Anchor>
+                      {formatOf[a.repo] && <FormatIcon format={formatOf[a.repo]} size={16} />}
+                      <Anchor component={Link} to={`/repositories/${a.repo}`} size="sm" c="var(--mantine-color-text)" style={{ whiteSpace: 'nowrap' }}>{a.repo}</Anchor>
                     </Group>
                   </Table.Td>
                   <Table.Td ta="right"><Text size="sm" style={{ whiteSpace: 'nowrap' }}>{formatBytes(a.size)}</Text></Table.Td>

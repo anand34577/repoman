@@ -1,14 +1,28 @@
 import {
-  ActionIcon, Alert, Badge, Button, Card, Code, Group, List, Modal, MultiSelect, PasswordInput, Radio, SimpleGrid, Slider, Stack, Switch, Table, Text, TextInput,
-  ThemeIcon, Tooltip,
+  ActionIcon, Alert, Badge, Box, Button, Card, Code, Group, List, Modal, MultiSelect, PasswordInput, Radio, SimpleGrid, Skeleton, Slider, Stack, Switch, Table, Text, TextInput,
+  Tooltip,
 } from '@mantine/core'
-import { IconBell, IconBellRinging, IconInfoCircle, IconPencil, IconPlus, IconSend, IconTrash } from '@tabler/icons-react'
+import { IconBell, IconInfoCircle, IconPencil, IconPlus, IconSend, IconTrash } from '@tabler/icons-react'
 import { useState } from 'react'
 import { api, useApi, type Notifier, type Repo } from '../api'
 import { EVENT_GROUPS, NOTIFY_PRESETS, presetOf } from '../events'
-import { confirmAction, EmptyState, HelpLabel, LoadError, notifyError, notifyOk, PageHeader, useValidation, When } from '../util'
+import { confirmAction, EmptyState, HelpLabel, LoadError, notifyError, notifyOk, PageHeader, plural, useValidation, When } from '../util'
 
-const delivered = (status: string) => status.startsWith('2')
+/** The outcome of the last delivery; a failure says why, since the reason is what people come to look for. */
+export function Delivery({ status, at }: { status: string; at: number }) {
+  if (!at) return <Text size="sm" c="dimmed">Nothing sent yet</Text>
+  const ok = status.startsWith('2')
+  const reason = status.replace(/^error: /, '').replace(/(Post|Get) "[^"]*": /, '') // the URL is already on the row; keep the cause in view
+  return (
+    <div style={{ minWidth: 0 }}>
+      <Group gap={6}>
+        <span className="status"><span className="dot" style={{ background: `var(--mantine-color-${ok ? 'teal' : 'red'}-6)` }} />{ok ? 'Delivered' : 'Failed'}</span>
+        <When unix={at} />
+      </Group>
+      {!ok && <Text size="xs" c="dimmed" lineClamp={2} title={status} style={{ overflowWrap: 'anywhere' }}>{reason}</Text>}
+    </div>
+  )
+}
 
 /** How Gotify's apps treat a priority, so people can pick one without reading its docs. */
 const priorityHint = (p: number) => (p === 0 ? 'stored, no notification' : p <= 3 ? 'silent notification' : p <= 7 ? 'notification with sound' : 'urgent: sound and pop-up')
@@ -36,64 +50,74 @@ export default function Notifications() {
     onConfirm: () => api(`/notifiers/${n.id}`, { method: 'DELETE' }).then(() => { notifyOk('Channel deleted'); reload() }).catch(notifyError),
   })
 
+  const identity = (n: Notifier) => (
+    <div style={{ minWidth: 0 }}>
+      <Group gap="xs"><Text size="sm" fw={500} c={n.enabled ? undefined : 'dimmed'} style={{ overflowWrap: 'anywhere' }}>{n.name}</Text>
+        {!n.hasToken && <Tooltip label="Imported without its token. Edit the channel and enter the application token."><Badge variant="light" color="orange">Token missing</Badge></Tooltip>}
+      </Group>
+      <Text size="xs" c="dimmed" ff="monospace" truncate="end" title={n.url}>{n.url}</Text>
+    </div>
+  )
+  const sends = (n: Notifier) => NOTIFY_PRESETS.find((p) => p.value === presetOf(n.events))?.label ?? plural(n.events.length, 'selected event')
+  const active = (n: Notifier, label = false) => <Switch checked={n.enabled} onChange={() => toggle(n)} label={label ? 'Active' : undefined} aria-label={`${n.enabled ? 'Pause' : 'Resume'} ${n.name}`} />
+  const actions = (n: Notifier) => (
+    <Group gap={4} justify="flex-end" wrap="nowrap">
+      <Tooltip label="Send a test notification"><ActionIcon variant="subtle" color="gray" loading={testing === n.id} onClick={() => test(n.id)} aria-label={`Send a test notification to ${n.name}`}><IconSend size={16} /></ActionIcon></Tooltip>
+      <Tooltip label="Edit"><ActionIcon variant="subtle" color="gray" onClick={() => setEditing(n)} aria-label={`Edit ${n.name}`}><IconPencil size={16} /></ActionIcon></Tooltip>
+      <Tooltip label="Delete"><ActionIcon variant="subtle" color="gray" onClick={() => remove(n)} aria-label={`Delete ${n.name}`}><IconTrash size={16} /></ActionIcon></Tooltip>
+    </Group>
+  )
+
   return (
     <>
-      <PageHeader title="Notifications" description="Get a push message on your phone or desktop when something needs attention — an upstream goes down, a quota fills up, a release is published."
+      <PageHeader title="Notifications" description="Get a push message on your phone or desktop when something needs attention: an upstream goes down, a quota fills up or a release is published."
         action={<Button leftSection={<IconPlus size={16} />} onClick={() => setEditing('new')}>Add channel</Button>} />
       <LoadError error={error} retry={reload} />
-      <Card padding={0} mb="lg">
-        {data?.length === 0 ? (
-          <EmptyState icon={<IconBell />} title="No notification channels yet" action={<Button onClick={() => setEditing('new')}>Connect a Gotify server</Button>}>
+      {!data && !error && <Card mb="lg" aria-busy="true"><Stack>{Array.from({ length: 3 }, (_, i) => <Skeleton key={i} h={36} />)}</Stack></Card>}
+      {data && <Card padding={0} mb="lg">
+        {data.length === 0 ? (
+          <EmptyState icon={<IconBell />} title="No notification channels yet" action={<Button variant="default" onClick={() => setEditing('new')}>Connect a Gotify server</Button>}>
             RepoMan sends messages to your own Gotify server, so nothing leaves your network. You choose which events are worth a notification.
           </EmptyState>
-        ) : (
-          <Table.ScrollContainer minWidth={820}>
-            <Table verticalSpacing="sm" horizontalSpacing="lg">
-              <Table.Thead><Table.Tr><Table.Th>Channel</Table.Th><Table.Th>Sends</Table.Th><Table.Th>Repositories</Table.Th><Table.Th>Last delivery</Table.Th><Table.Th>Active</Table.Th><Table.Th /></Table.Tr></Table.Thead>
-              <Table.Tbody>
-                {data?.map((n) => {
-                  const preset = NOTIFY_PRESETS.find((p) => p.value === presetOf(n.events))
-                  return (
+        ) : (<>
+          <Box hiddenFrom="sm">
+            {data.map((n, i) => (
+              <Stack key={n.id} gap="xs" p="md" style={{ borderTop: i ? '1px solid var(--rm-border)' : undefined }}>
+                {identity(n)}
+                <Text size="sm" lineClamp={3}>{sends(n)} · {n.repos.length ? n.repos.join(', ') : 'all repositories'}</Text>
+                <Delivery status={n.lastStatus} at={n.lastDelivery} />
+                <Group justify="space-between">{active(n, true)}{actions(n)}</Group>
+              </Stack>
+            ))}
+          </Box>
+          <Box visibleFrom="sm">
+            <Table.ScrollContainer minWidth={820}>
+              <Table horizontalSpacing="md">
+                <Table.Thead><Table.Tr><Table.Th>Channel</Table.Th><Table.Th>Sends</Table.Th><Table.Th>Repositories</Table.Th><Table.Th>Last delivery</Table.Th><Table.Th>Active</Table.Th><Table.Th w={120} /></Table.Tr></Table.Thead>
+                <Table.Tbody>
+                  {data.map((n) => (
                     <Table.Tr key={n.id}>
+                      <Table.Td maw={300}>{identity(n)}</Table.Td>
                       <Table.Td>
-                        <Group gap="xs"><Text size="sm" fw={500}>{n.name}</Text><Badge size="xs" variant="light">Gotify</Badge>
-                          {!n.hasToken && <Tooltip label="Imported without its token. Edit the channel and enter the application token."><Badge size="xs" color="orange">token missing</Badge></Tooltip>}
-                        </Group>
-                        <Text size="xs" c="dimmed" ff="monospace" truncate="end" maw={300}>{n.url}</Text>
+                        <Text size="sm">{sends(n)}</Text>
+                        <Text size="xs" c="dimmed">Priority {n.priority}, problems {n.alertPriority}</Text>
                       </Table.Td>
-                      <Table.Td>
-                        <Text size="sm">{preset ? preset.label : `${n.events.length} selected events`}</Text>
-                        <Text size="xs" c="dimmed">priority {n.priority}, problems {n.alertPriority}</Text>
-                      </Table.Td>
-                      <Table.Td><Text size="sm">{n.repos.length ? n.repos.join(', ') : 'All'}</Text></Table.Td>
-                      <Table.Td>
-                        {n.lastDelivery ? <>
-                          <Tooltip label={n.lastStatus} multiline maw={360} disabled={delivered(n.lastStatus)}>
-                            <Badge variant="light" color={delivered(n.lastStatus) ? 'teal' : 'red'} radius="sm">{delivered(n.lastStatus) ? 'Delivered' : 'Failed'}</Badge>
-                          </Tooltip>
-                          <div><When unix={n.lastDelivery} /></div>
-                        </> : <Text size="sm" c="dimmed">Never</Text>}
-                      </Table.Td>
-                      <Table.Td><Switch checked={n.enabled} onChange={() => toggle(n)} aria-label={`${n.enabled ? 'Pause' : 'Resume'} ${n.name}`} /></Table.Td>
-                      <Table.Td>
-                        <Group gap={4} justify="flex-end" wrap="nowrap">
-                          <Tooltip label="Send a test notification"><ActionIcon variant="subtle" loading={testing === n.id} onClick={() => test(n.id)} aria-label={`Send a test notification to ${n.name}`}><IconSend size={16} /></ActionIcon></Tooltip>
-                          <Tooltip label="Edit"><ActionIcon variant="subtle" color="gray" onClick={() => setEditing(n)} aria-label={`Edit ${n.name}`}><IconPencil size={16} /></ActionIcon></Tooltip>
-                          <Tooltip label="Delete"><ActionIcon variant="subtle" color="red" onClick={() => remove(n)} aria-label={`Delete ${n.name}`}><IconTrash size={16} /></ActionIcon></Tooltip>
-                        </Group>
-                      </Table.Td>
+                      <Table.Td maw={200}><Text size="sm" lineClamp={2}>{n.repos.length ? n.repos.join(', ') : 'All repositories'}</Text></Table.Td>
+                      <Table.Td maw={280}><Delivery status={n.lastStatus} at={n.lastDelivery} /></Table.Td>
+                      <Table.Td>{active(n)}</Table.Td>
+                      <Table.Td>{actions(n)}</Table.Td>
                     </Table.Tr>
-                  )
-                })}
-              </Table.Tbody>
-            </Table>
-          </Table.ScrollContainer>
-        )}
-      </Card>
+                  ))}
+                </Table.Tbody>
+              </Table>
+            </Table.ScrollContainer>
+          </Box>
+        </>)}
+      </Card>}
 
       <SimpleGrid cols={{ base: 1, md: 2 }}>
         <Card padding="lg">
-          <Group gap="sm" mb="sm"><ThemeIcon variant="light"><IconBellRinging size={18} /></ThemeIcon><Text fw={600}>Connect Gotify in three steps</Text></Group>
+          <Text fw={600} mb="xs">Connect Gotify in three steps</Text>
           <List type="ordered" size="sm" spacing="xs" pr="xl">
             <List.Item>In Gotify, open <b>Apps</b>, choose <b>Create application</b> (name it “RepoMan”) and copy its token.</List.Item>
             <List.Item>Here, choose <b>Add channel</b>, paste the server address and the token, and pick what you want to hear about.</List.Item>
@@ -108,15 +132,15 @@ export default function Notifications() {
         </Card>
       </SimpleGrid>
 
-      <Modal opened={!!editing} onClose={() => setEditing(null)} size="lg" title={<Text fw={600}>{editing === 'new' ? 'Add notification channel' : 'Edit notification channel'}</Text>}>
-        {editing && <ChannelForm channel={editing === 'new' ? undefined : editing}
+      <Modal opened={!!editing} onClose={() => setEditing(null)} closeOnClickOutside={false} size="lg" title={<Text fw={600}>{editing === 'new' ? 'Add notification channel' : 'Edit notification channel'}</Text>}>
+        {editing && <ChannelForm channel={editing === 'new' ? undefined : editing} onCancel={() => setEditing(null)}
           onSaved={(newId) => { setEditing(null); if (newId) test(newId); else reload() }} />}
       </Modal>
     </>
   )
 }
 
-function ChannelForm({ channel, onSaved }: { channel?: Notifier; onSaved: (newId?: number) => void }) {
+function ChannelForm({ channel, onCancel, onSaved }: { channel?: Notifier; onCancel: () => void; onSaved: (newId?: number) => void }) {
   const repos = useApi<Repo[]>('/repositories')
   const [n, setN] = useState({
     name: channel?.name ?? '', kind: 'gotify', url: channel?.url ?? '', token: '', priority: channel?.priority ?? 4, alertPriority: channel?.alertPriority ?? 8,
@@ -164,7 +188,7 @@ function ChannelForm({ channel, onSaved }: { channel?: Notifier; onSaved: (newId
           <MultiSelect label="Events" data={EVENT_GROUPS} value={n.events} onChange={(events) => setN({ ...n, events })} searchable clearable
             placeholder={n.events.length ? '' : 'Choose at least one event'} error={v.error('events')} comboboxProps={{ withinPortal: true }} />
         )}
-        <MultiSelect label="Repositories" placeholder={n.repos.length ? '' : 'All repositories'} data={repos.data?.map((r) => r.name) ?? []} value={n.repos}
+        <MultiSelect label="Repositories" placeholder={n.repos.length ? '' : 'All repositories'} data={repos.data?.map((r) => r.name) ?? []} value={n.repos} limit={100} error={repos.error && `The repository list could not be loaded: ${repos.error}`}
           onChange={(rs) => setN({ ...n, repos: rs })} searchable clearable
           description="Limit to events about these repositories. Server-wide events (sign-ins, tasks) are then not sent." />
 
@@ -185,6 +209,7 @@ function ChannelForm({ channel, onSaved }: { channel?: Notifier; onSaved: (newId
         </Alert>
         <Switch label="Active" description="Paused channels keep their settings but send nothing." checked={n.enabled} onChange={(e) => setN({ ...n, enabled: e.currentTarget.checked })} />
         <Group justify="flex-end">
+          <Button variant="default" onClick={onCancel} disabled={busy}>Cancel</Button>
           <Button type="submit" loading={busy}>{channel ? 'Save channel' : 'Save and send test'}</Button>
         </Group>
       </Stack>

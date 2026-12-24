@@ -1,19 +1,21 @@
 import {
-  Alert, Button, Card, Code, Group, List, Modal, NumberInput, SimpleGrid, Skeleton, Stack, Switch, Table, Tabs, Text, TextInput, Textarea,
+  Alert, Anchor, Button, Card, Code, Group, List, Modal, NumberInput, SimpleGrid, Skeleton, Stack, Switch, Table, Tabs, Text, TextInput, Textarea,
 } from '@mantine/core'
 import { Dropzone } from '@mantine/dropzone'
 import { IconKey, IconDatabaseExport, IconDatabaseImport, IconDownload, IconInfoCircle, IconServer, IconSettings, IconShieldLock, IconX } from '@tabler/icons-react'
 import { lazy, Suspense, useEffect, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useAuth } from '../App'
 import { api, useApi, type Settings } from '../api'
-import { Copy, formatBytes, fullDate, HelpLabel, LoadError, notifyError, notifyOk, PageHeader, plural, Section, useUnsavedGuard } from '../util'
+import { Copy, formatBytes, fullDate, HelpLabel, LoadError, notifyError, notifyOk, PageHeader, plural, SaveBar, Section, useUnsavedGuard } from '../util'
 
 const Sso = lazy(() => import('./Sso'))
 
 export default function SettingsPage() {
   const { '*': sub } = useParams()
   const navigate = useNavigate()
+  // on a phone a linked tab can sit outside the scrolling tab bar
+  useEffect(() => { document.querySelector('.tabs-scroll [role=tab][data-active]')?.scrollIntoView({ block: 'nearest', inline: 'center' }) }, [sub])
   return (
     <>
       <PageHeader title="Settings" description="Server-wide configuration, security, backups and system health." />
@@ -27,7 +29,7 @@ export default function SettingsPage() {
         </Tabs.List>
         <Tabs.Panel value="general"><General /></Tabs.Panel>
         <Tabs.Panel value="security"><Security /></Tabs.Panel>
-        <Tabs.Panel value="sso"><Suspense fallback={null}><Sso /></Suspense></Tabs.Panel>
+        <Tabs.Panel value="sso"><Suspense fallback={<FormSkeleton />}><Sso /></Suspense></Tabs.Panel>
         <Tabs.Panel value="backup"><Backup /></Tabs.Panel>
         <Tabs.Panel value="system"><System /></Tabs.Panel>
       </Tabs>
@@ -52,6 +54,7 @@ function General() {
   }
   return (
     <Stack maw={760}>
+      <LoadError error={error} retry={reload} />
       <Section title="Server URL" description="How clients reach RepoMan. Leave empty to use the address in each request.">
         <TextInput label={<HelpLabel label="Base URL" help="Set this when RepoMan runs behind a reverse proxy or load balancer, e.g. https://repo.example.com. It is used in npm tarball links and all setup instructions." />}
           placeholder={window.location.origin} inputMode="url" autoCapitalize="none" spellCheck={false} error={urlError}
@@ -62,22 +65,14 @@ function General() {
           description="Anyone who can reach the server can browse and download from repositories not marked private. Publishing always requires an account."
           onChange={(e) => setS({ ...s, anonymousAccess: e.currentTarget.checked })} />
       </Section>
-      <Section title="Announcement banner" description="Shown at the top of every page — e.g. planned maintenance.">
-        <Textarea placeholder="e.g. RepoMan will be upgraded Saturday 10:00–10:30 UTC." autosize minRows={2} value={s.banner} onChange={(e) => setS({ ...s, banner: e.currentTarget.value })} />
+      <Section title="Announcement banner" description="Shown at the top of every page, for example before planned maintenance.">
+        <Textarea aria-label="Announcement banner" placeholder="e.g. RepoMan will be upgraded Saturday 10:00–10:30 UTC." autosize minRows={2} value={s.banner} onChange={(e) => setS({ ...s, banner: e.currentTarget.value })} />
       </Section>
       <Section title="Audit log retention">
-        <NumberInput label="Keep audit events for (days)" description="Older events are purged hourly. 0 keeps them forever." min={0} allowDecimal={false} allowNegative={false}
+        <NumberInput label="Keep audit events for (days)" description="Older events are purged hourly. 0 keeps them forever." min={0} allowDecimal={false} allowNegative={false} maw={{ xs: 320 }}
           value={s.auditRetentionDays} onChange={(v) => setS({ ...s, auditRetentionDays: Number(v) || 0 })} />
       </Section>
-      <Card padding="sm" pos="sticky" bottom={16} shadow="md" style={{ zIndex: 2 }}>
-        <Group justify="space-between">
-          <Text size="sm" c="dimmed">{dirty ? 'You have unsaved changes.' : 'All changes saved.'}</Text>
-          <Group gap="xs">
-            {dirty && <Button variant="default" onClick={() => setS(data)}>Discard</Button>}
-            <Button onClick={save} loading={busy} disabled={!dirty || !!urlError}>Save settings</Button>
-          </Group>
-        </Group>
-      </Card>
+      <SaveBar dirty={dirty} busy={busy} disabled={!!urlError || !!error} label="Save settings" onSave={save} onDiscard={() => setS(data)} />
     </Stack>
   )
 }
@@ -91,13 +86,27 @@ function Security() {
   const info = useApi<{ signingKeyFingerprint: string; tls: boolean; initialPasswordPending: boolean }>('/system/info')
   return (
     <Stack maw={760}>
+      <LoadError error={info.error} retry={info.reload} />
+      {info.data?.initialPasswordPending && (
+        <Alert variant="light" color="orange" icon={<IconInfoCircle />} title="The first-run admin password is still in use">
+          Change it under <Anchor component={Link} to="/account" inherit>Account & tokens</Anchor>. The copy stored in the data directory is deleted when you do.
+        </Alert>
+      )}
+      {info.data && !info.data.tls && window.location.protocol !== 'https:' && (
+        <Alert variant="light" color="orange" icon={<IconInfoCircle />} title="This connection is not encrypted">
+          Passwords and tokens travel in clear text. Set RM_TLS_CERT and RM_TLS_KEY, or put RepoMan behind a TLS reverse proxy, before using it beyond this machine.
+        </Alert>
+      )}
       <Section title="Repository signing key" description="apt Release files and yum repomd.xml of hosted repositories are signed with this OpenPGP key. Clients import it once.">
-        <Group gap="xs"><Text size="sm" c="dimmed">Fingerprint</Text><Code>{info.data?.signingKeyFingerprint ?? '…'}</Code>{info.data && <Copy value={info.data.signingKeyFingerprint} />}</Group>
-        <Group><Button component="a" href="/api/signing-key" download="repoman-signing-key.asc" variant="light" leftSection={<IconDownload size={16} />}>Download public key</Button></Group>
-        <Text size="xs" c="dimmed">The key is also served at /repository/&lt;apt-or-yum-repo&gt;/repository.key. Back up the data directory to keep it — losing it means clients must re-import a new key.</Text>
+        {(info.data || !info.error) && <div>
+          <Text size="sm" fw={500} mb={4}>Fingerprint</Text>
+          {info.data ? <Group gap="xs" wrap="nowrap"><Code style={{ overflowWrap: 'anywhere' }}>{info.data.signingKeyFingerprint}</Code><Copy value={info.data.signingKeyFingerprint} label="Copy fingerprint" /></Group> : <Skeleton h={22} maw={340} />}
+        </div>}
+        <Group><Button component="a" href="/api/signing-key" download="repoman-signing-key.asc" variant="default" leftSection={<IconDownload size={16} />}>Download public key</Button></Group>
+        <Text size="xs" c="dimmed">The key is also served at /repository/&lt;apt-or-yum-repo&gt;/repository.key. Back up the data directory to keep it: losing it means clients must re-import a new key.</Text>
       </Section>
       <Section title="Built-in protections">
-        <List size="sm" spacing="xs">
+        <List size="sm" spacing="xs" pr="lg">
           <List.Item>Passwords are stored with bcrypt; API tokens are stored only as SHA-256 hashes and can be limited to read-only or publish-only.</List.Item>
           <List.Item>Sign-in is blocked for 15 minutes after 10 failed attempts from the same address, and the lockout is recorded as an event you can be notified about.</List.Item>
           <List.Item>Web sessions use HttpOnly, SameSite cookies, expire after 7 days and end when the password changes. Requests triggered by other websites are rejected.</List.Item>
@@ -105,16 +114,6 @@ function Security() {
           <List.Item>Disabling a user immediately revokes their sessions and tokens.</List.Item>
           <List.Item>Every sign-in, change and deletion is recorded in the audit log.</List.Item>
         </List>
-        {info.data && !info.data.tls && window.location.protocol !== 'https:' && (
-          <Alert variant="light" color="orange" icon={<IconInfoCircle />} title="This connection is not encrypted">
-            Passwords and tokens travel in clear text. Set RM_TLS_CERT and RM_TLS_KEY, or put RepoMan behind a TLS reverse proxy, before using it beyond this machine.
-          </Alert>
-        )}
-        {info.data?.initialPasswordPending && (
-          <Alert variant="light" color="orange" icon={<IconInfoCircle />} title="The first-run admin password is still in use">
-            Change it under Account. The copy stored in the data directory is deleted when you do.
-          </Alert>
-        )}
       </Section>
     </Stack>
   )
@@ -156,9 +155,9 @@ function Backup() {
   ] : []
   return (
     <Stack maw={760}>
-      <Section title="Export configuration" description="Download repositories, users, permissions, webhooks, notification channels and settings as JSON — handy for disaster recovery or cloning a setup to another server.">
+      <Section title="Export configuration" description="Download repositories, users, permissions, webhooks, notification channels and settings as JSON, for disaster recovery or cloning a setup to another server.">
         <Text size="sm" c="dimmed">Passwords, remote credentials, webhook secrets, notification tokens and artifacts are not included.</Text>
-        <Group><Button component="a" href="/api/system/export" leftSection={<IconDatabaseExport size={16} />}>Download configuration</Button></Group>
+        <Group><Button component="a" href="/api/system/export" variant="default" leftSection={<IconDatabaseExport size={16} />}>Download configuration</Button></Group>
       </Section>
       <Section title="Import configuration" description="Apply an exported file. Existing repositories are updated, new ones created. Imported users get random passwords that you must reset.">
         <Dropzone onDrop={(f) => choose(f[0])} multiple={false} accept={{ 'application/json': ['.json'] }} maxSize={32 * 1024 * 1024} loading={busy}
@@ -197,7 +196,7 @@ function Backup() {
             <Text size="sm">Created: {report.created?.length ? report.created.join(', ') : 'nothing'}</Text>
             <Text size="sm">Updated: {report.updated?.length ? report.updated.join(', ') : 'nothing'}</Text>
             {report.usersNeedingPassword?.length > 0 && <Text size="sm">Reset passwords for: <b>{report.usersNeedingPassword.join(', ')}</b></Text>}
-            {report.errors?.length > 0 && <Text size="sm" c="red">Errors: {report.errors.join('; ')}</Text>}
+            {report.errors?.length > 0 && <Text size="sm" c="var(--mantine-color-red-light-color)">Errors: {report.errors.join('; ')}</Text>}
           </Alert>
         )}
       </Section>
@@ -225,11 +224,13 @@ function System() {
     ['HTTP responses', Object.entries(s.requests).filter(([, n]) => n).map(([k, n]) => `${k}: ${n.toLocaleString()}`).join(' · ')],
   ]
   return (
-    <SimpleGrid cols={{ base: 1, lg: 2 }}>
-      <Card padding="lg">
-        <Text fw={600} mb="sm">System information</Text>
-        <Table variant="vertical" layout="fixed" withTableBorder>
-          <Table.Tbody>{rows.map(([k, v]) => <Table.Tr key={k}><Table.Th w={160}>{k}</Table.Th><Table.Td style={{ wordBreak: 'break-all' }}>{v}</Table.Td></Table.Tr>)}</Table.Tbody>
+    <>
+    <LoadError error={error} retry={reload} />
+    <SimpleGrid cols={{ base: 1, lg: 2 }} style={{ alignItems: 'start' }}>
+      <Card padding={0}>
+        <Text fw={600} px="lg" pt="lg" pb="xs">System information</Text>
+        <Table variant="vertical" layout="fixed" horizontalSpacing="lg">
+          <Table.Tbody>{rows.map(([k, v]) => <Table.Tr key={k}><Table.Th w={{ base: 140, sm: 180 }}>{k}</Table.Th><Table.Td style={{ overflowWrap: 'anywhere' }}>{v}</Table.Td></Table.Tr>)}</Table.Tbody>
         </Table>
       </Card>
       <Card padding="lg">
@@ -246,5 +247,6 @@ function System() {
         <Text size="sm" c="dimmed" mt="sm">Health probe: <Code>GET /healthz</Code> answers 200 when the server and its database are up. In containers, use <Code>repoman healthcheck</Code>.</Text>
       </Card>
     </SimpleGrid>
+    </>
   )
 }
