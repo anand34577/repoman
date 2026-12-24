@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -69,7 +70,7 @@ func (a *App) emitWebhooks(e Event) {
 	}
 	for _, h := range hooks {
 		if h.matches(e) {
-			go a.deliver(h, e, true)
+			a.outbox.send("webhook "+strconv.FormatInt(h.ID, 10)+" ("+h.Name+")", func(retry bool) bool { return strings.HasPrefix(a.deliver(h, e, retry), "2") })
 		}
 	}
 }
@@ -85,7 +86,12 @@ func (a *App) deliver(h *Webhook, e Event, retry bool) string {
 	for attempt, wait := range waits {
 		time.Sleep(wait)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, h.URL, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.URL, bytes.NewReader(body))
+		if err != nil { // an unusable URL: retrying cannot help
+			cancel()
+			status = "error: " + err.Error()
+			break
+		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("User-Agent", "RepoMan-Webhook/"+version)
 		req.Header.Set("X-RepoMan-Event", e.Event)
@@ -119,13 +125,20 @@ func (a *App) listWebhooksAPI(w http.ResponseWriter, r *http.Request, u *User) (
 	return hooks, err
 }
 
+func validWebhookURL(s string) error {
+	if pu, err := url.Parse(s); err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
+		return httpErr{400, "webhook URL must be an absolute http(s) URL"}
+	}
+	return nil
+}
+
 func (a *App) saveWebhookAPI(w http.ResponseWriter, r *http.Request, u *User) (any, error) {
 	var h Webhook
 	if err := readJSON(r, &h); err != nil {
 		return nil, err
 	}
-	if pu, err := url.Parse(h.URL); err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
-		return nil, httpErr{400, "webhook URL must be an absolute http(s) URL"}
+	if err := validWebhookURL(h.URL); err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(h.Name) == "" {
 		return nil, httpErr{400, "name is required"}

@@ -7,7 +7,7 @@ import { useDebouncedValue, useDocumentTitle } from '@mantine/hooks'
 import {
   IconAlertTriangle, IconArrowLeft, IconBolt, IconChevronDown, IconChevronRight, IconDots, IconDownload, IconFile, IconFolder,
   IconFolderOpen, IconInfoCircle, IconKey, IconLock, IconPackage, IconPlayerPause, IconPlayerPlay, IconPlugConnected, IconRefresh,
-  IconFlame, IconSearch, IconTrash, IconUpload, IconWand, IconX,
+  IconFlame, IconSearch, IconSettings, IconTrash, IconUpload, IconUsers, IconWand, IconX,
 } from '@tabler/icons-react'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -19,9 +19,9 @@ import { formatInfo } from '../formats'
 import { clientGuides, repoUrl } from '../setup'
 import { AssetDownloads, Checksums, PROMOTABLE, PromoteModal, UsageTabs, useRepoToken } from '../usage'
 import {
-  confirmAction, confirmTyped, Copy, EmptyState, formatBytes, FormatBadge, fullDate, notifyError, notifyOk, Pager, plural, StatusBadge, timeAgo, TypeBadge, usePaging, useUnsavedGuard, When,
+  confirmAction, confirmTyped, Copy, EmptyState, formatBytes, FormatBadge, fullDate, LoadError, notifyError, notifyOk, Pager, plural, SaveBar, StatStrip, StatusBadge, timeAgo, TypeBadge, usePaging, useUnsavedGuard, When,
 } from '../util'
-import { RepoSettingsFields } from './RepoConfig'
+import { repoProblems, RepoSettingsFields } from './RepoConfig'
 import { downloadUrl, packageLink } from '../links'
 
 export default function RepoDetail() {
@@ -33,12 +33,14 @@ export default function RepoDetail() {
   const repo = useApi<Repo>(`/repositories/${name}`)
   useDocumentTitle(`${name} · RepoMan`)
 
-  if (repo.error) return (
+  // gone or hidden; any other failure (network, restart) keeps what is on screen and offers a retry
+  const missing = repo.status === 403 || repo.status === 404
+  if (missing) return (
     <EmptyState icon={<IconLock />} title="Repository not found" action={<Button component={Link} to="/repositories" variant="light">Back to repositories</Button>}>
       It doesn't exist, or you don't have access to it.
     </EmptyState>
   )
-  if (!repo.data) return (
+  if (!repo.data) return repo.error ? <LoadError error={repo.error} retry={repo.reload} /> : (
     <Stack gap="md" aria-busy="true">
       <Skeleton h={14} w={120} />
       <Group><Skeleton h={48} w={48} radius="md" /><Stack gap={8} flex={1}><Skeleton h={24} w="40%" /><Skeleton h={14} w="60%" /></Stack></Group>
@@ -59,10 +61,10 @@ export default function RepoDetail() {
       </Anchor>
       <Group justify="space-between" mt="xs" mb="md" align="flex-start">
         <Group align="flex-start" wrap="nowrap" style={{ minWidth: 0 }}>
-          <ThemeIcon size={48} radius="md" variant="light" color={formatInfo(r.format).color} style={{ flexShrink: 0 }}><FIcon size={28} /></ThemeIcon>
+          <ThemeIcon size={44} radius="md" variant="light" color={formatInfo(r.format).color} style={{ flexShrink: 0 }}><FIcon size={26} /></ThemeIcon>
           <div style={{ minWidth: 0 }}>
             <Group gap="xs">
-              <Title order={2} style={{ wordBreak: 'break-word' }}>{r.name}</Title>
+              <Title order={1} size="h2" style={{ wordBreak: 'break-word' }}>{r.name}</Title>
               <FormatBadge format={r.format} />
               <TypeBadge type={r.type} />
               <StatusBadge repo={r} />
@@ -71,7 +73,7 @@ export default function RepoDetail() {
             </Group>
             {r.description && <Text c="dimmed" size="sm">{r.description}</Text>}
             <Group gap={4} mt={4} wrap="nowrap">
-              <Text ff="monospace" size="sm" style={{ wordBreak: 'break-all' }}>{url}</Text>
+              <Text ff="monospace" size="sm" c="dimmed" style={{ wordBreak: 'break-all' }}>{url}</Text>
               <Copy value={url} label="Copy URL" />
             </Group>
           </div>
@@ -79,20 +81,18 @@ export default function RepoDetail() {
         {isAdmin && <RepoActions repo={r} onChanged={repo.reload} onDeleted={() => navigate('/repositories')} />}
       </Group>
 
-      <SimpleGrid cols={{ base: 2, sm: 4 }} mb="md" spacing="sm">
-        <Card padding="sm"><Text size="xs" c="dimmed">Artifacts</Text><Text fw={600}>{(r.assetCount ?? 0).toLocaleString()}</Text></Card>
-        <Card padding="sm"><Text size="xs" c="dimmed">Size</Text><Text fw={600}>{formatBytes(r.size)}</Text></Card>
-        <Card padding="sm"><Text size="xs" c="dimmed">Downloads</Text><Text fw={600}>{(r.downloads ?? 0).toLocaleString()}</Text></Card>
-        <Card padding="sm">
-          {r.quotaMb ? <>
-            <Text size="xs" c="dimmed">Quota · {quotaPct.toFixed(0)}% of {r.quotaMb} MB</Text>
-            <Progress value={quotaPct} color={quotaPct > 90 ? 'red' : quotaPct > 75 ? 'orange' : 'teal'} mt={8} />
-          </> : <>
-            <Text size="xs" c="dimmed">{r.type === 'group' ? 'Members' : 'Cleanup'}</Text>
-            <Text fw={600} size="sm" truncate="end">{r.type === 'group' ? r.members?.join(', ') : [r.cleanupDays && `unused ${r.cleanupDays}d`, r.retainVersions && `keep ${r.retainVersions}`].filter(Boolean).join(' · ') || 'Off'}</Text>
-          </>}
-        </Card>
-      </SimpleGrid>
+      <LoadError error={repo.error} retry={repo.reload} />
+      <StatStrip stats={[
+        { label: 'Artifacts', value: (r.assetCount ?? 0).toLocaleString() },
+        { label: 'Size', value: formatBytes(r.size) },
+        { label: 'Downloads', value: (r.downloads ?? 0).toLocaleString() },
+        r.quotaMb ? {
+          label: 'Quota', value: `${quotaPct.toFixed(0)}% used`,
+          hint: <><Progress value={quotaPct} color={quotaPct > 90 ? 'red' : quotaPct > 75 ? 'orange' : 'teal'} size="sm" my={4} aria-label="Quota used" />of {formatBytes(r.quotaMb * 1048576)}</>,
+        } : r.type === 'group' ? { label: 'Members', value: r.members?.length ?? 0, hint: r.members?.join(', ') }
+          : { label: 'Cleanup', value: r.cleanupDays || r.retainVersions ? 'On' : 'Off',
+            hint: [r.cleanupDays && `unused for ${r.cleanupDays} days`, r.retainVersions && `keep latest ${r.retainVersions}`].filter(Boolean).join(' · ') },
+      ]} />
 
       {r.status === 'degraded' && (
         <Alert color="orange" icon={<IconAlertTriangle />} mb="md" title="The remote is failing">
@@ -106,8 +106,8 @@ export default function RepoDetail() {
           <Tabs.Tab value="browse" leftSection={<IconFolderOpen size={16} />}>Browse</Tabs.Tab>
           <Tabs.Tab value="components" leftSection={<IconPackage size={16} />}>Components</Tabs.Tab>
           <Tabs.Tab value="setup" leftSection={<IconWand size={16} />}>Setup</Tabs.Tab>
-          {isAdmin && <Tabs.Tab value="access" leftSection={<IconKey size={16} />}>Access</Tabs.Tab>}
-          {isAdmin && <Tabs.Tab value="settings" leftSection={<IconInfoCircle size={16} />}>Configuration</Tabs.Tab>}
+          {isAdmin && <Tabs.Tab value="access" leftSection={<IconUsers size={16} />}>Access</Tabs.Tab>}
+          {isAdmin && <Tabs.Tab value="settings" leftSection={<IconSettings size={16} />}>Configuration</Tabs.Tab>}
         </Tabs.List>
         <Tabs.Panel value="browse"><Browse repo={r} canWrite={canWrite} onChanged={repo.reload} /></Tabs.Panel>
         <Tabs.Panel value="components"><Components repo={r} canWrite={canWrite} onChanged={repo.reload} /></Tabs.Panel>
@@ -171,7 +171,7 @@ function RepoActions({ repo, onChanged, onDeleted }: { repo: Repo; onChanged: ()
           <Menu.Item color="red" leftSection={<IconTrash size={16} />} onClick={() => confirmTyped({
             title: `Delete ${repo.name}?`, name: repo.name, label: 'Delete repository',
             body: <Text size="sm">This permanently deletes the repository, its configuration and all <b>{(repo.assetCount ?? 0).toLocaleString()}</b> artifacts ({formatBytes(repo.size)}). It is also removed from any groups. This can't be undone.</Text>,
-            onConfirm: () => api(`/repositories/${repo.name}`, { method: 'DELETE' }).then(() => { notifyOk('Repository deleted'); reloadRepos(); onDeleted() }),
+            onConfirm: () => api<{ deleting: boolean } | undefined>(`/repositories/${repo.name}`, { method: 'DELETE' }).then((res) => { notifyOk(res?.deleting ? 'Repository deleted. Its files are being removed in the background; the name is free again when that is done.' : 'Repository deleted'); reloadRepos(); onDeleted() }),
           })}>Delete repository…</Menu.Item>
         </Menu.Dropdown>
       </Menu>
@@ -226,7 +226,7 @@ function Browse({ repo, canWrite, onChanged }: { repo: Repo; canWrite: boolean; 
   const [filter, setFilter] = useState('')
   const [dfilter] = useDebouncedValue(filter, 250)
   useEffect(() => setFilter(''), [path])
-  const { data, total, loading, reload } = useApi<BrowseEntry[]>(
+  const { data, total, loading, error, reload } = useApi<BrowseEntry[]>(
     `/repositories/${repo.name}/browse?path=${encodeURIComponent(path)}&q=${encodeURIComponent(dfilter)}&${paging.query}`)
   const [uploading, setUploading] = useState(false)
   const upload = formatInfo(repo.format).upload
@@ -295,7 +295,7 @@ function Browse({ repo, canWrite, onChanged }: { repo: Repo; canWrite: boolean; 
           <Table.Tbody>
             {path && (
               <Table.Tr className="row-link" tabIndex={0} aria-label="Up one folder" onKeyDown={(ev) => (ev.key === 'Enter' || ev.key === ' ') && (ev.preventDefault(), (ev.currentTarget as HTMLElement).click())} onClick={() => go(parts.slice(0, -1).join('/'))}>
-                <Table.Td colSpan={4 + (bulk ? 1 : 0) + (repo.type === 'group' ? 1 : 0)}><Group gap="xs"><IconArrowLeft size={16} /><Text size="sm">..</Text></Group></Table.Td>
+                <Table.Td colSpan={4 + (bulk ? 1 : 0) + (repo.type === 'group' ? 1 : 0)}><Group gap="xs"><IconArrowLeft size={16} /><Text size="sm" c="dimmed">Up one folder</Text></Group></Table.Td>
               </Table.Tr>
             )}
             {rows?.map((e) => (
@@ -318,9 +318,10 @@ function Browse({ repo, canWrite, onChanged }: { repo: Repo; canWrite: boolean; 
         </Table>
       </Table.ScrollContainer>
       {loading && !data && <Group justify="center" p="xl"><Loader size="sm" /></Group>}
+      {error && <div style={{ padding: 'var(--mantine-spacing-md)' }}><LoadError error={error} retry={reload} /></div>}
       <Pager paging={paging} total={total} noun="entries" />
-      {!loading && data?.length === 0 && !total && dfilter && <EmptyState icon={<IconSearch />} title="Nothing in this folder matches your filter" />}
-      {!loading && data?.length === 0 && !total && !dfilter && (
+      {!loading && !error && data?.length === 0 && !total && dfilter && <EmptyState icon={<IconSearch />} title="Nothing in this folder matches your filter" />}
+      {!loading && !error && data?.length === 0 && !total && !dfilter && (
         <EmptyState icon={<IconFolderOpen />} title={path ? 'This folder is empty' : 'This repository is empty'}
           action={canUpload ? <Button onClick={() => setUploading(true)} leftSection={<IconUpload size={16} />}>Upload files</Button>
             : <Button component={Link} to={`/repositories/${repo.name}/setup`} variant="light">Show setup instructions</Button>}>
@@ -408,7 +409,7 @@ function UploadModal({ opened, repo, dir, onClose, onDone }: { opened: boolean; 
   const [files, setFiles] = useState<File[]>([])
   const [target, setTarget] = useState(dir)
   const [progress, setProgress] = useState<number>() // 0–100 while uploading
-  const xhr = useRef<XMLHttpRequest>()
+  const xhr = useRef<XMLHttpRequest>(undefined)
   const busy = progress !== undefined
   useEffect(() => { if (opened) { setTarget(dir); setFiles([]) } }, [opened, dir])
   const totalBytes = files.reduce((n, f) => n + f.size, 0)
@@ -502,7 +503,7 @@ function Components({ repo, canWrite, onChanged }: { repo: Repo; canWrite: boole
   const set = (key: string, value: string) => setParams((p) => { if (value) p.set(key, value); else p.delete(key); p.delete('page'); return p }, { replace: true })
   const [open, setOpen] = useState<string>()
   const [allVersions, setAllVersions] = useState(false)
-  const { data, total, loading, reload } = useApi<Component[]>(`/repositories/${repo.name}/components?q=${encodeURIComponent(dq)}&sort=${sort}&${paging.query}`)
+  const { data, total, loading, error, reload } = useApi<Component[]>(`/repositories/${repo.name}/components?q=${encodeURIComponent(dq)}&sort=${sort}&${paging.query}`)
   const toggle = (name: string) => { setOpen(open === name ? undefined : name); setAllVersions(false) }
   const del = (c: string, v?: string) => confirmAction({
     title: v ? `Delete ${c} ${v}?` : `Delete all versions of ${c}?`, danger: true, label: 'Delete',
@@ -558,12 +559,12 @@ function Components({ repo, canWrite, onChanged }: { repo: Repo; canWrite: boole
                   <Table.Td>{c.versions.length > 0 && (open === c.name ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />)}</Table.Td>
                   <Table.Td><Anchor component={Link} to={packageLink(repo.name, c.name, c.versions[0]?.version)} size="sm" fw={500} style={{ wordBreak: 'break-all' }} onClick={(e) => e.stopPropagation()}>{c.name}</Anchor></Table.Td>
                   <Table.Td>{c.versions[0] ? <Badge variant="light" radius="sm">{c.versions[0].version}</Badge> : '—'}</Table.Td>
-                  <Table.Td ta="right">{c.versions.length}</Table.Td>
+                  <Table.Td ta="right">{c.versionCount.toLocaleString()}</Table.Td>
                   <Table.Td ta="right">{formatBytes(c.size)}</Table.Td>
                   <Table.Td ta="right">{c.downloads.toLocaleString()}</Table.Td>
                   <Table.Td><When unix={c.updatedAt} never="—" /></Table.Td>
                   <Table.Td onClick={(e) => e.stopPropagation()}>
-                    {canWrite && repo.type !== 'group' && <Tooltip label="Delete component"><ActionIcon variant="subtle" color="red" onClick={() => del(c.name)} aria-label="Delete component"><IconTrash size={16} /></ActionIcon></Tooltip>}
+                    {canWrite && repo.type !== 'group' && <Tooltip label="Delete component"><ActionIcon variant="subtle" color="gray" onClick={() => del(c.name)} aria-label="Delete component"><IconTrash size={16} /></ActionIcon></Tooltip>}
                   </Table.Td>
                 </Table.Tr>
                 {open === c.name && (allVersions ? c.versions : c.versions.slice(0, VERSIONS_SHOWN)).map((v) => (
@@ -576,14 +577,16 @@ function Components({ repo, canWrite, onChanged }: { repo: Repo; canWrite: boole
                     <Table.Td ta="right">{formatBytes(v.size)}</Table.Td>
                     <Table.Td ta="right">{v.downloads.toLocaleString()}</Table.Td>
                     <Table.Td><When unix={v.updatedAt} never="—" /></Table.Td>
-                    <Table.Td>{canWrite && repo.type !== 'group' && <Tooltip label="Delete version"><ActionIcon variant="subtle" color="red" onClick={() => del(c.name, v.version)} aria-label="Delete version"><IconTrash size={16} /></ActionIcon></Tooltip>}</Table.Td>
+                    <Table.Td>{canWrite && repo.type !== 'group' && <Tooltip label="Delete version"><ActionIcon variant="subtle" color="gray" onClick={() => del(c.name, v.version)} aria-label="Delete version"><IconTrash size={16} /></ActionIcon></Tooltip>}</Table.Td>
                   </Table.Tr>
                 ))}
-                {open === c.name && !allVersions && c.versions.length > VERSIONS_SHOWN && (
+                {open === c.name && c.versionCount > (allVersions ? c.versions.length : VERSIONS_SHOWN) && (
                   <Table.Tr bg="var(--mantine-color-default-hover)">
                     <Table.Td />
                     <Table.Td colSpan={7 + (bulk ? 1 : 0)}>
-                      <Button size="compact-xs" variant="subtle" onClick={() => setAllVersions(true)}>Show all {c.versions.length.toLocaleString()} versions</Button>
+                      {!allVersions && c.versionCount === c.versions.length
+                        ? <Button size="compact-xs" variant="subtle" onClick={() => setAllVersions(true)}>Show all {c.versionCount.toLocaleString()} versions</Button>
+                        : <Button size="compact-xs" variant="subtle" component={Link} to={`${packageLink(repo.name, c.name)}&tab=versions`}>See all {c.versionCount.toLocaleString()} versions</Button>}
                     </Table.Td>
                   </Table.Tr>
                 )}
@@ -593,12 +596,13 @@ function Components({ repo, canWrite, onChanged }: { repo: Repo; canWrite: boole
         </Table>
       </Table.ScrollContainer>
       {loading && !data && <Group justify="center" p="xl"><Loader size="sm" /></Group>}
+      {error && <div style={{ padding: 'var(--mantine-spacing-md)' }}><LoadError error={error} retry={reload} /></div>}
       <Pager paging={paging} total={total} noun="components" />
       {promoting && <PromoteModal repo={repo} items={promoting} canMove={repo.type === 'hosted' && canWrite} onClose={() => setPromoting(undefined)} onDone={() => { setSel({}); reload(); onChanged() }} />}
       <Modal opened={!!using} onClose={() => setUsing(undefined)} size="lg" title={<Text fw={600}>{using?.name} {using?.version}</Text>}>
         {using && <UsageTabs repo={repo} component={using.name} version={using.version} />}
       </Modal>
-      {!loading && data?.length === 0 && !total && <EmptyState icon={<IconPackage />} title={q ? 'No matching components' : 'No components yet'}>
+      {!loading && !error && data?.length === 0 && !total && <EmptyState icon={<IconPackage />} title={q ? 'No matching components' : 'No components yet'}>
         {['raw', 'lfs', 'huggingface'].includes(repo.format) ? 'This repository stores plain files — use the Browse tab.' : 'Components appear once packages are published or cached.'}
       </EmptyState>}
     </Card>
@@ -679,18 +683,15 @@ const roleDefault: Record<string, string> = { admin: 'Read & write (admin)', dev
 
 function AccessTab({ repo }: { repo: Repo }) {
   const { settings } = useAuth()
-  const users = useApi<User[]>('/users')
   const perms = useApi<Permission[]>(`/repositories/${repo.name}/permissions`)
   const [draft, setDraft] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   const [q, setQ] = useState('')
+  const [dq] = useDebouncedValue(q.trim(), 250)
   const [onlyOverrides, setOnlyOverrides] = useState(false)
   const paging = usePaging()
+  const users = useApi<User[]>(`/users?q=${encodeURIComponent(dq)}${onlyOverrides ? `&override=${encodeURIComponent(repo.name)}` : ''}&${paging.query}`)
   useEffect(() => { if (perms.data) setDraft(Object.fromEntries(perms.data.map((p) => [p.username, p.level]))) }, [perms.data])
-  const ql = q.trim().toLowerCase()
-  const matching = (users.data ?? []).filter((u) => (u.username.toLowerCase().includes(ql) || u.email.toLowerCase().includes(ql))
-    && (!onlyOverrides || (draft[u.username] ?? 'inherit') !== 'inherit'))
-  const shown = matching.slice(paging.offset, paging.offset + paging.size)
   const filterBy = (fn: () => void) => { fn(); paging.setPage(1, true) }
   const saved = Object.fromEntries((perms.data ?? []).map((p) => [p.username, p.level]))
   const dirty = Object.keys({ ...saved, ...draft }).some((k) => (draft[k] ?? 'inherit') !== (saved[k] ?? 'inherit'))
@@ -702,6 +703,10 @@ function AccessTab({ repo }: { repo: Repo }) {
     api(`/repositories/${repo.name}/permissions`, { method: 'PUT', body }).then(() => { notifyOk('Access saved'); perms.reload() }).catch(notifyError).finally(() => setBusy(false))
   }
   const anonymous = settings?.anonymousAccess && !repo.private
+  // saving replaces every override, so never offer the editor without knowing the ones already there
+  const failed = perms.data ? users.data ? undefined : users : perms
+  if (failed?.error) return <LoadError error={failed.error} retry={failed.reload} />
+  if (failed) return <Skeleton h={320} radius="lg" maw={920} />
 
   return (
     <Stack maw={920}>
@@ -719,7 +724,7 @@ function AccessTab({ repo }: { repo: Repo }) {
       </Card>
       <Card padding={0}>
         <Group p="md" justify="space-between" gap="sm">
-          <Switch size="sm" label="Only users with an override" checked={onlyOverrides} onChange={(e) => { const v = e.currentTarget.checked; filterBy(() => setOnlyOverrides(v)) }} />
+          <Switch size="sm" label="Only users with a saved override" checked={onlyOverrides} onChange={(e) => { const v = e.currentTarget.checked; filterBy(() => setOnlyOverrides(v)) }} />
           <TextInput size="xs" placeholder="Filter by name or email" aria-label="Filter users" leftSection={<IconSearch size={14} />} value={q}
             onChange={(e) => { const v = e.currentTarget.value; filterBy(() => setQ(v)) }} />
         </Group>
@@ -727,7 +732,7 @@ function AccessTab({ repo }: { repo: Repo }) {
         <Table verticalSpacing="sm" horizontalSpacing="md">
           <Table.Thead><Table.Tr><Table.Th>User</Table.Th><Table.Th>From role</Table.Th><Table.Th w={220}>Access to {repo.name}</Table.Th></Table.Tr></Table.Thead>
           <Table.Tbody>
-            {shown.map((u) => (
+            {users.data?.map((u) => (
               <Table.Tr key={u.username}>
                 <Table.Td><Text size="sm" fw={500} span>{u.username}</Text>{u.disabled && <Badge size="xs" color="gray" ml="xs">disabled</Badge>}</Table.Td>
                 <Table.Td><Text size="sm" c="dimmed">{roleDefault[u.role]}</Text></Table.Td>
@@ -742,13 +747,10 @@ function AccessTab({ repo }: { repo: Repo }) {
           </Table.Tbody>
         </Table>
         </Table.ScrollContainer>
-        {users.data && matching.length === 0 && <EmptyState icon={<IconSearch />} title="No users match">Clear the filter to see everyone.</EmptyState>}
-        <Pager paging={paging} total={matching.length} noun="users" />
+        {users.data?.length === 0 && !users.total && <EmptyState icon={<IconSearch />} title="No users match">Clear the filter to see everyone.</EmptyState>}
+        <Pager paging={paging} total={users.total} noun="users" />
       </Card>
-      <Group justify="flex-end" gap="sm">
-        {dirty && <Text size="sm" c="dimmed">Unsaved changes — they are kept across pages until you save.</Text>}
-        <Button onClick={save} loading={busy} disabled={!dirty}>Save access</Button>
-      </Group>
+      <SaveBar dirty={dirty} busy={busy} label="Save access" onSave={save} onDiscard={() => setDraft(saved)} />
     </Stack>
   )
 }
@@ -770,15 +772,7 @@ function Configuration({ repo, onSaved }: { repo: Repo; onSaved: () => void }) {
   return (
     <Stack maw={820}>
       <RepoSettingsFields repo={r} set={(p) => setR((cur) => ({ ...cur, ...p }))} repos={repos.data ?? []} editing />
-      <Card padding="sm" pos="sticky" bottom={16} shadow="md" style={{ zIndex: 2 }}>
-        <Group justify="space-between">
-          <Text size="sm" c="dimmed">{dirty ? 'You have unsaved changes.' : 'All changes saved.'}</Text>
-          <Group gap="xs">
-            {dirty && <Button variant="default" onClick={() => setR(repo)}>Discard</Button>}
-            <Button onClick={save} loading={busy} disabled={!dirty}>Save changes</Button>
-          </Group>
-        </Group>
-      </Card>
+      <SaveBar dirty={dirty} busy={busy} disabled={Object.values(repoProblems(r, repos.data ?? [], true)).some(Boolean)} onSave={save} onDiscard={() => setR(repo)} />
     </Stack>
   )
 }

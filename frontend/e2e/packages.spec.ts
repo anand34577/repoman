@@ -98,7 +98,7 @@ test('versions can be promoted to another repository', async ({ page }) => {
   await page.goto('/repositories/e2e-staging/components')
   await page.getByLabel(`Select com.acme:${art}`, { exact: true }).check()
   await page.getByRole('button', { name: /^Promote/ }).click()
-  await page.getByRole('textbox', { name: 'Target repository' }).click()
+  await page.getByRole('combobox', { name: 'Target repository' }).click()
   await page.getByRole('option', { name: 'e2e-releases' }).click()
   await page.getByRole('dialog').getByRole('button', { name: 'Promote', exact: true }).click()
   await expect(page.getByText(/Copied \d+ files? to e2e-releases/)).toBeVisible()

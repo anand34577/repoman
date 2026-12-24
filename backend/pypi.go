@@ -93,8 +93,11 @@ func (a *App) pypiHandler(w http.ResponseWriter, r *http.Request, repo *Repo, fu
 		}
 		name := pypiNormalize(strings.Trim(strings.TrimPrefix(p, "simple/"), "/"))
 		links, err := a.pypiLinks(r.Context(), repo, sub, name, 0)
-		if err != nil || len(links) == 0 {
-			http.NotFound(w, r)
+		if len(links) == 0 {
+			if isMissing(err) {
+				err = errNotFound
+			}
+			resolveError(w, err)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -140,18 +143,23 @@ func (a *App) pypiLinks(ctx context.Context, repo *Repo, sub, name string, depth
 		return a.pypiRemoteLinks(ctx, repo, sub, name)
 	case "group":
 		var out []pypiLink
+		var failed error
 		seen := map[string]bool{}
 		if depth > 5 {
 			return nil, nil
 		}
 		for _, m := range a.members(repo) {
-			links, _ := a.pypiLinks(ctx, m, sub, name, depth+1)
+			links, err := a.pypiLinks(ctx, m, sub, name, depth+1)
+			failed = outage(failed, err)
 			for _, l := range links {
 				if !seen[l.File] {
 					seen[l.File] = true
 					out = append(out, l)
 				}
 			}
+		}
+		if len(out) == 0 {
+			return nil, failed
 		}
 		return out, nil
 	}
@@ -256,7 +264,7 @@ func (a *App) pypiProjects(repo *Repo, depth int) []string {
 			}
 		}
 	} else {
-		rows, err := a.db.Query(`SELECT DISTINCT component FROM assets WHERE repo=? AND component!=''`, repo.Name)
+		rows, err := a.db.Query(`SELECT name FROM components WHERE repo=?`, repo.Name)
 		if err == nil {
 			for rows.Next() {
 				var n string
@@ -301,7 +309,7 @@ func (a *App) pypiUpload(w http.ResponseWriter, r *http.Request, repo *Repo, u *
 		resolveError(w, err)
 		return
 	}
-	if _, err := a.putAsset(repo.Name, p, f, assetMeta{ContentType: "application/octet-stream", Component: name, Version: version, Uploader: u.Username}); err != nil {
+	if _, err := a.putAsset(repo.Name, p, f, assetMeta{ContentType: "application/octet-stream", Component: name, Version: version, Uploader: u.Username, Guard: repo}); err != nil {
 		resolveError(w, err)
 		return
 	}

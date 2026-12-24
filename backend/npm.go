@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path"
 	"strings"
@@ -49,7 +50,15 @@ func (a *App) npmHandler(w http.ResponseWriter, r *http.Request, repo *Repo, p s
 func (a *App) npmPackument(w http.ResponseWriter, r *http.Request, repo *Repo, name string) {
 	x, err := a.resolve(r.Context(), repo, name+"/package.json", nil, 0)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, errBody("not found"))
+		var he httpErr
+		switch {
+		case isMissing(err):
+			writeJSON(w, http.StatusNotFound, errBody("not found"))
+		case errors.As(err, &he):
+			writeJSON(w, he.code, errBody(he.msg))
+		default: // npm retries a 5xx, but takes a 404 for "no such package"
+			writeJSON(w, http.StatusBadGateway, errBody(err.Error()))
+		}
 		return
 	}
 	data, err := a.readAsset(x)
@@ -101,6 +110,18 @@ func (a *App) npmPublish(w http.ResponseWriter, r *http.Request, repo *Repo, nam
 		}
 	}
 	versions, tags, times := subMap(doc, "versions"), subMap(doc, "dist-tags"), subMap(doc, "time")
+	if !repo.AllowRedeploy { // the attachment names are the client's: none may replace a published version's tarball
+		for file := range body.Attachments {
+			x, err := a.findAsset(repo.Name, name+"/-/"+path.Base(file))
+			if err != nil {
+				continue
+			}
+			if _, published := versions[x.Version]; published {
+				writeJSON(w, http.StatusForbidden, errBody("cannot publish over existing version "+x.Version))
+				return
+			}
+		}
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	var ver string
 	for v, raw := range body.Versions {
@@ -184,11 +205,16 @@ func (a *App) npmLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "id": "org.couchdb.user:" + u.Username, "token": tok})
 }
 
-// npmPrune drops versions whose tarballs were deleted (from the UI or cleanup) from hosted packuments.
-func (a *App) npmPrune(repo *Repo) error {
+// npmPrune drops versions whose tarballs were deleted (from the UI or cleanup) from hosted packuments: that of one
+// package, or with name "" of all.
+func (a *App) npmPrune(repo *Repo, name string) error {
 	a.npmMu.Lock()
 	defer a.npmMu.Unlock()
-	metas, err := a.queryAssets(`WHERE repo=? AND path LIKE '%/package.json' AND path NOT LIKE '%/-/%'`, repo.Name)
+	where, args := `WHERE repo=? AND path LIKE '%/package.json' AND path NOT LIKE '%/-/%'`, []any{repo.Name}
+	if name != "" {
+		where, args = `WHERE repo=? AND path=?`, []any{repo.Name, name + "/package.json"}
+	}
+	metas, err := a.queryAssets(where, args...)
 	if err != nil {
 		return err
 	}

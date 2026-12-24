@@ -91,7 +91,7 @@ func (a *App) goHandler(w http.ResponseWriter, r *http.Request, repo *Repo, p st
 			return
 		}
 		ct := map[string]string{".zip": "application/zip", ".mod": "text/plain; charset=utf-8", ".info": "application/json"}[ext]
-		if _, err := a.putAsset(repo.Name, p, r.Body, assetMeta{ContentType: ct, Component: comp, Version: ver, Uploader: u.Username}); err != nil {
+		if _, err := a.putAsset(repo.Name, p, r.Body, assetMeta{ContentType: ct, Component: comp, Version: ver, Uploader: u.Username, Guard: repo}); err != nil {
 			resolveError(w, err)
 			return
 		}
@@ -163,6 +163,7 @@ func (a *App) goHostedModule(mod string) bool {
 func (a *App) goVersions(ctx context.Context, repo *Repo, mod string, depth int) ([]string, error) {
 	set := map[string]bool{}
 	found := false
+	var failed error
 	switch repo.Type {
 	case "hosted":
 		list, err := a.assetsUnder(repo.Name, mod+"/@v/")
@@ -196,7 +197,9 @@ func (a *App) goVersions(ctx context.Context, repo *Repo, mod string, depth int)
 			return nil, errNotFound
 		}
 		for _, m := range a.members(repo) {
-			if vers, err := a.goVersions(ctx, m, mod, depth+1); err == nil {
+			vers, err := a.goVersions(ctx, m, mod, depth+1)
+			failed = outage(failed, err)
+			if err == nil {
 				found = true
 				for _, v := range vers {
 					set[v] = true
@@ -205,7 +208,7 @@ func (a *App) goVersions(ctx context.Context, repo *Repo, mod string, depth int)
 		}
 	}
 	if !found {
-		return nil, errNotFound
+		return nil, orNotFound(failed)
 	}
 	out := make([]string, 0, len(set))
 	for v := range set {

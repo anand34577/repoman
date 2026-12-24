@@ -26,7 +26,7 @@ func (a *App) systemInfoAPI(w http.ResponseWriter, r *http.Request, u *User) (an
 	if err != nil {
 		return nil, err
 	}
-	a.db.QueryRow(`SELECT COUNT(*) FROM assets`).Scan(&assets)
+	a.db.QueryRow(`SELECT COALESCE(SUM(assets),0) FROM repo_totals WHERE repo!=''`).Scan(&assets)
 	abs, _ := filepath.Abs(a.dataDir)
 	_, fp, _ := a.publicKey()
 	req := map[string]int64{}
@@ -186,6 +186,11 @@ func (a *App) importAPI(w http.ResponseWriter, r *http.Request, u *User) (any, e
 			report["errors"] = append(report["errors"], "user "+x.Username+": "+err.Error())
 			continue
 		}
+		if x.Disabled {
+			if _, err := a.db.Exec(`UPDATE users SET disabled=1 WHERE username=?`, x.Username); err != nil {
+				report["errors"] = append(report["errors"], "user "+x.Username+": could not be disabled: "+err.Error())
+			}
+		}
 		report["created"] = append(report["created"], "user "+x.Username)
 		report["usersNeedingPassword"] = append(report["usersNeedingPassword"], x.Username)
 	}
@@ -209,6 +214,10 @@ func (a *App) importAPI(w http.ResponseWriter, r *http.Request, u *User) (any, e
 			dup = dup || (e.Name == h.Name && e.URL == h.URL)
 		}
 		if dup {
+			continue
+		}
+		if err := validWebhookURL(h.URL); err != nil {
+			report["errors"] = append(report["errors"], "webhook "+h.Name+": "+err.Error())
 			continue
 		}
 		if _, err := a.db.Exec(`INSERT INTO webhooks(name, url, events, repos, enabled, created_at) VALUES(?,?,?,?,?,?)`,
@@ -258,6 +267,7 @@ func (a *App) importRepo(rp *Repo, report map[string][]string) error {
 	} else {
 		rp.CreatedAt, rp.InvalidatedAt = time.Now().Unix(), 0
 	}
+	rp.Deleting = false
 	if err := a.validateRepo(rp); err != nil {
 		return err
 	}

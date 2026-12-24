@@ -71,20 +71,24 @@ export function UsageTabs({ repo, component, version, file, latest }: { repo: Re
 
 // ---------- download chart ----------
 
-/** Bars of a count per day, no chart library: a title on each bar gives the exact number. */
-export function DayChart({ days, label = 'downloads' }: { days: DayCount[]; label?: string }) {
+const dayLabel = (day: string) => new Date(day + 'T00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+
+/** Bars of a count per day, no chart library. The line above reads out the day under the pointer. */
+export function DayChart({ days, label = 'downloads', height = 64 }: { days: DayCount[]; label?: string; height?: number }) {
+  const [at, setAt] = useState<number>()
   const max = Math.max(1, ...days.map((d) => d.n))
   const total = days.reduce((n, d) => n + d.n, 0)
-  const w = 300, h = 56, gap = 2, bw = (w - gap * (days.length - 1)) / Math.max(1, days.length)
+  const one = label.replace(/s$/, '')
+  const day = at === undefined ? undefined : days[at]
   return (
     <div>
-      <svg viewBox={`0 0 ${w} ${h}`} width="100%" height={h} role="img" aria-label={`${plural(total, label.replace(/s$/, ''))} in the last ${days.length} days`} preserveAspectRatio="none">
+      <Text size="sm" c="dimmed" mb="xs">{day ? <><b>{plural(day.n, one)}</b> on {dayLabel(day.day)}</> : <><b>{plural(total, one)}</b>{total > 0 && `, busiest day ${max.toLocaleString()}`}</>}</Text>
+      <div className="day-chart" style={{ height }} role="img" aria-label={`${plural(total, one)} in the last ${days.length} days, at most ${max.toLocaleString()} in one day`} onPointerLeave={() => setAt(undefined)}>
         {days.map((d, i) => (
-          <rect key={d.day} x={i * (bw + gap)} y={h - (d.n / max) * (h - 2) - (d.n ? 0 : -1)} width={bw} height={d.n ? (d.n / max) * (h - 2) : 1} rx={1}
-            fill={d.n ? 'var(--mantine-color-brand-6)' : 'var(--mantine-color-default-border)'}><title>{`${d.day}: ${plural(d.n, label.replace(/s$/, ''))}`}</title></rect>
+          <div key={d.day} onPointerEnter={() => setAt(i)}>{d.n > 0 && <span style={{ height: `${Math.max(3, (d.n / max) * 100)}%` }} />}</div>
         ))}
-      </svg>
-      <Group justify="space-between"><Text size="xs" c="dimmed">{days[0]?.day}</Text><Text size="xs" c="dimmed">{plural(total, label.replace(/s$/, ''))} in {days.length} days</Text><Text size="xs" c="dimmed">today</Text></Group>
+      </div>
+      <Group justify="space-between" mt={4}><Text size="xs" c="dimmed">{days[0] && dayLabel(days[0].day)}</Text><Text size="xs" c="dimmed">Today</Text></Group>
     </div>
   )
 }
@@ -103,6 +107,7 @@ export function HashRows({ sums }: { sums: FileSums }) {
           <Copy value={sums[k] as string} label={`Copy ${label}`} />
         </Group>
       ))}
+      {sums.pending && <Text size="xs" c="dimmed">SHA-1, MD5 and SHA-512 are being computed for this large file. Reload in a moment to see them.</Text>}
       <Group gap={6}>
         <Text size="xs" c="dimmed" w={58}>Signature</Text>
         {sums.signed ? <Badge size="xs" color="teal" variant="light">GPG signed (.asc stored)</Badge> : <Badge size="xs" color="gray" variant="light">not signed</Badge>}

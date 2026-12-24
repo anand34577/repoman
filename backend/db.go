@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"mime"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -118,13 +119,20 @@ var migrations = []string{
 	`CREATE INDEX IF NOT EXISTS events_ts ON events(ts)`,
 	`ALTER TABLE tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'full'`,
 	`CREATE INDEX IF NOT EXISTS assets_updated ON assets(updated_at)`,
-	`CREATE INDEX IF NOT EXISTS assets_created ON assets(created_at)`,               // dashboard "recently published"
-	`CREATE INDEX IF NOT EXISTS assets_repo_stats ON assets(repo, size, downloads)`, // index-only per-repo totals
-	// covering indexes: the Components tab, folder sizes in Browse, "most downloaded" and "recently published"
-	// read these alone instead of visiting every asset row (seconds on repositories with 100,000+ artifacts)
-	`CREATE INDEX IF NOT EXISTS assets_components ON assets(repo, component, uploader, size, downloads, updated_at)`,
-	`DROP INDEX IF EXISTS assets_component`, // a prefix of assets_components
-	`CREATE INDEX IF NOT EXISTS assets_path_size ON assets(repo, path, size)`,
+	`CREATE INDEX IF NOT EXISTS assets_created ON assets(created_at)`, // dashboard "recently published"
+	// a package's versions with their totals, from the index alone
+	`CREATE INDEX IF NOT EXISTS assets_versions ON assets(repo, component, version, created_at, updated_at, size, downloads, uploader)`,
+	`CREATE INDEX IF NOT EXISTS assets_dir ON assets(repo, ` + dirOf("path") + `, path)`, // the files of one folder, in order
+	`CREATE INDEX IF NOT EXISTS assets_version ON assets(version, updated_at)`,           // search version:…
+	`CREATE INDEX IF NOT EXISTS assets_uploader ON assets(uploader, updated_at)`,         // search uploader:…
+	// indexes of earlier versions, replaced by those above and by the running totals (see totals.go)
+	`DROP INDEX IF EXISTS assets_component`,
+	`DROP INDEX IF EXISTS assets_components`,
+	`DROP INDEX IF EXISTS assets_repo_stats`,
+	`DROP INDEX IF EXISTS assets_path_size`,
+	// checksums other than the SHA-256 that names the content, computed when first asked for (see sumsOf)
+	`CREATE TABLE IF NOT EXISTS blob_sums (
+		sha TEXT PRIMARY KEY, md5 TEXT NOT NULL, sha1 TEXT NOT NULL, sha512 TEXT NOT NULL) WITHOUT ROWID`,
 	`CREATE INDEX IF NOT EXISTS assets_downloads ON assets(downloads)`,
 	`CREATE INDEX IF NOT EXISTS assets_published ON assets(created_at) WHERE uploader NOT IN ('proxy','system')`,
 	// "storage used" walks distinct content files: from this index alone, in order, instead of one row
@@ -208,12 +216,13 @@ func openDB(file string) (*sql.DB, error) {
 	if _, err := db.Exec(schema); err != nil {
 		return nil, err
 	}
+	announceUpgrade(db)
 	for _, m := range migrations {
 		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return nil, err
 		}
 	}
-	return db, nil
+	return db, ensureTotals(db)
 }
 
 var errNotFound = errors.New("not found")
@@ -241,6 +250,7 @@ type Repo struct {
 	RetainVersions int      `json:"retainVersions"`         // keep only the newest N versions per component; 0 = off
 	CreatedAt      int64    `json:"createdAt"`
 	InvalidatedAt  int64    `json:"invalidatedAt,omitempty"` // proxy: index data cached before this moment is stale
+	Deleting       bool     `json:"deleting,omitempty"`      // its files are being removed; to everyone it is already gone (see dropRepo)
 }
 
 func (a *App) getRepo(name string) (*Repo, error) {
@@ -253,7 +263,13 @@ func (a *App) getRepo(name string) (*Repo, error) {
 		return nil, err
 	}
 	r := &Repo{}
-	return r, json.Unmarshal([]byte(cfg), r)
+	if err := json.Unmarshal([]byte(cfg), r); err != nil {
+		return nil, err
+	}
+	if r.Deleting {
+		return nil, errNotFound
+	}
+	return r, nil
 }
 
 func (a *App) listRepos() ([]*Repo, error) {
@@ -272,12 +288,17 @@ func (a *App) listRepos() ([]*Repo, error) {
 		if err := json.Unmarshal([]byte(cfg), r); err != nil {
 			return nil, err
 		}
-		out = append(out, r)
+		if !r.Deleting {
+			out = append(out, r)
+		}
 	}
 	return out, rows.Err()
 }
 
 func (a *App) saveRepo(r *Repo) error {
+	if _, busy := a.dropping.Load(r.Name); busy && !r.Deleting {
+		return httpErr{409, "the previous repository named " + r.Name + " is still being deleted; try again when it is done"}
+	}
 	cfg, _ := json.Marshal(r)
 	_, err := a.db.Exec(`INSERT INTO repositories(name, format, type, config) VALUES(?,?,?,?)
 		ON CONFLICT(name) DO UPDATE SET config=excluded.config`, r.Name, r.Format, r.Type, string(cfg))
@@ -327,7 +348,7 @@ func (a *App) repoIs(r *Repo) (string, []any) {
 }
 
 func (a *App) repoSize(name string) (n int64) {
-	a.db.QueryRow(`SELECT COALESCE(SUM(size),0) FROM assets WHERE repo=?`, name).Scan(&n)
+	a.db.QueryRow(`SELECT size FROM repo_totals WHERE repo=?`, name).Scan(&n)
 	return n
 }
 
@@ -424,6 +445,7 @@ type assetMeta struct {
 	ContentType, Component, Version, Uploader string
 	Attrs                                     string // JSON
 	WantSHA                                   string // if set, content must hash to this
+	Guard                                     *Repo  // if set, the upload is refused when this repository's redeploy rule forbids it
 }
 
 func (a *App) putAsset(repo, p string, r io.Reader, m assetMeta) (*Asset, error) {
@@ -442,7 +464,14 @@ func (a *App) storeTemp(repo, p, tmp, sha string, size int64, m assetMeta) (*Ass
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if err := a.blobs.Commit(tmp, sha); err != nil {
+	if m.Guard != nil { // decided under the lock: of several simultaneous uploads, one wins
+		if err := a.checkRedeployOf(m.Guard, p, sha); err != nil {
+			a.blobs.Discard(tmp)
+			return nil, err
+		}
+	}
+	if err := a.blobs.Commit(tmp, sha, size); err != nil {
+		a.blobs.Discard(tmp)
 		return nil, err
 	}
 	return a.upsertLocked(repo, p, sha, size, m)
@@ -452,6 +481,14 @@ func (a *App) storeTemp(repo, p, tmp, sha string, size int64, m assetMeta) (*Ass
 func (a *App) linkAsset(repo, p string, src *Asset, m assetMeta) (*Asset, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if _, err := os.Stat(a.blobs.path(src.Blob)); err != nil { // src was deleted since the caller looked it up
+		return nil, errNotFound
+	}
+	if m.Guard != nil {
+		if err := a.checkRedeployOf(m.Guard, p, src.Blob); err != nil {
+			return nil, err
+		}
+	}
 	return a.upsertLocked(repo, p, src.Blob, src.Size, m)
 }
 
@@ -485,23 +522,47 @@ func (a *App) upsertLocked(repo, p, sha string, size int64, m assetMeta) (*Asset
 	return x, err
 }
 
+// deleteBatch is how many artifacts are deleted per turn at the write lock, so uploads and downloads that
+// are being cached continue while a large folder or repository is removed.
+const deleteBatch = 1000
+
 // deleteAssets removes matching assets and garbage-collects blobs nobody references anymore.
 // Use removeAssets for user-facing deletes so hosted indexes stay consistent.
 func (a *App) deleteAssets(where string, args ...any) ([]*Asset, error) {
+	var out []*Asset
+	for {
+		list, err := a.deleteSome(deleteBatch, where, args...)
+		out = append(out, list...)
+		if err != nil || len(list) < deleteBatch {
+			if rerr := a.refreshComponents(out); err == nil {
+				err = rerr
+			}
+			return out, err
+		}
+	}
+}
+
+// deleteSome deletes at most limit matching assets.
+func (a *App) deleteSome(limit int, where string, args ...any) ([]*Asset, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	list, err := a.queryAssets("WHERE "+where, args...)
+	list, err := a.queryAssets("WHERE ("+where+") LIMIT ?", append(append([]any{}, args...), limit)...)
 	if err != nil || len(list) == 0 {
-		return list, err
+		return nil, err
 	}
-	// one transaction: thousands of rows commit at once instead of one disk sync each
+	// one transaction: the rows commit at once instead of one disk sync each
 	tx, err := a.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	del, err := tx.Prepare(`DELETE FROM assets WHERE id=?`)
+	if err != nil {
+		return nil, err
+	}
 	for _, x := range list {
-		if _, err := tx.Exec(`DELETE FROM assets WHERE id=?`, x.ID); err != nil {
+		x.Attrs = nil // callers need to know what is gone, not its package metadata
+		if _, err := del.Exec(x.ID); err != nil {
 			return nil, err
 		}
 	}
@@ -520,10 +581,35 @@ func (a *App) deleteAssets(where string, args ...any) ([]*Asset, error) {
 	return list, nil
 }
 
+// refreshComponents corrects the "last change" of packages that lost files; every other total is kept by triggers.
+func (a *App) refreshComponents(deleted []*Asset) error {
+	done := map[[2]string]bool{}
+	for _, x := range deleted {
+		k := [2]string{x.Repo, x.Component}
+		if x.Component == "" || done[k] {
+			continue
+		}
+		done[k] = true
+		if _, err := a.db.Exec(`UPDATE components SET updated_at=(SELECT COALESCE(MAX(updated_at),0) FROM assets WHERE repo=?1 AND component=?2 AND uploader!='system')
+			WHERE repo=?1 AND name=?2`, x.Repo, x.Component); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // removeAssets deletes assets, then rebuilds metadata (apt/yum indexes, npm packuments, Maven
 // maven-metadata.xml) of affected hosted repos.
 func (a *App) removeAssets(where string, args ...any) ([]*Asset, error) {
 	list, err := a.deleteAssets(where, args...)
+	if rerr := a.afterDelete(list); err == nil {
+		err = rerr
+	}
+	return list, err
+}
+
+// afterDelete brings generated metadata in line with deleted assets. Deleting in several steps needs it once, at the end.
+func (a *App) afterDelete(list []*Asset) error {
 	comps := map[string]map[string]bool{} // repo -> components that lost a version
 	for _, x := range list {
 		if comps[x.Repo] == nil {
@@ -534,18 +620,95 @@ func (a *App) removeAssets(where string, args ...any) ([]*Asset, error) {
 		}
 	}
 	for name, cs := range comps {
-		if err := a.reindex(name); err != nil {
-			return list, err
+		repo, err := a.getRepo(name)
+		if err != nil || repo.Type != "hosted" {
+			continue
 		}
-		if repo, rerr := a.getRepo(name); rerr == nil && repo.Format == "maven" && repo.Type == "hosted" {
-			for c := range cs {
-				if err := a.mavenRewriteMetadata(repo, c); err != nil {
-					return list, err
-				}
+		for c := range cs {
+			switch repo.Format {
+			case "npm":
+				err = a.npmPrune(repo, c)
+			case "maven":
+				err = a.mavenRewriteMetadata(repo, c)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if repo.Format == "apt" || repo.Format == "yum" {
+			if err := a.reindex(name); err != nil {
+				return err
 			}
 		}
 	}
-	return list, err
+	return nil
+}
+
+// ---------- deleting a repository ----------
+
+// startDrop makes a repository disappear at once and removes its files in the background, in batches: a
+// repository of a million artifacts would otherwise block every upload for minutes. The returned channel
+// closes when everything is gone. An interrupted deletion continues at the next start (see resumeDrops).
+func (a *App) startDrop(repo *Repo, u *User) (<-chan struct{}, error) {
+	if _, busy := a.dropping.LoadOrStore(repo.Name, true); busy {
+		return nil, errNotFound
+	}
+	gone := *repo
+	gone.Deleting, gone.RemotePassword = true, ""
+	if err := a.saveRepo(&gone); err != nil {
+		a.dropping.Delete(repo.Name)
+		return nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.dropRepo(repo.Name, u)
+	}()
+	return done, nil
+}
+
+func (a *App) dropRepo(name string, u *User) {
+	defer a.dropping.Delete(name)
+	n := 0
+	for {
+		start := time.Now()
+		list, err := a.deleteSome(deleteBatch/5, "repo=?", name)
+		if n += len(list); n > deleteBatch { // nobody waits for the rest: leave the disk and the lock to those who upload
+			time.Sleep(time.Since(start))
+		}
+		if err != nil {
+			log.Printf("deleting repository %s: %v (it continues at the next start)", name, err)
+			return
+		}
+		if len(list) == 0 {
+			break
+		}
+	}
+	if _, err := a.db.Exec(`DELETE FROM repositories WHERE name=?`, name); err != nil {
+		log.Printf("deleting repository %s: %v (it continues at the next start)", name, err)
+		return
+	}
+	a.audit(u, "repository.delete", name, n, "assets")
+}
+
+// resumeDrops finishes repository deletions that a restart interrupted.
+func (a *App) resumeDrops() error {
+	rows, err := a.db.Query(`SELECT name FROM repositories WHERE config->>'deleting'=1`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var n string
+		rows.Scan(&n)
+		names = append(names, n)
+	}
+	for _, n := range names {
+		a.dropping.Store(n, true)
+		go a.dropRepo(n, nil)
+	}
+	return rows.Err()
 }
 
 func (a *App) gcLocked(sha string) {
@@ -577,6 +740,18 @@ func (a *App) flushDownloads() {
 	if len(pending) == 0 {
 		return
 	}
+	saved := false
+	defer func() {
+		if saved {
+			return
+		}
+		a.dlMu.Lock() // e.g. the database is locked by a long VACUUM: count them again next time
+		for id, c := range pending {
+			n := a.dlPending[id]
+			a.dlPending[id] = dlCount{n.n + c.n, max(n.last, c.last)}
+		}
+		a.dlMu.Unlock()
+	}()
 	tx, err := a.db.Begin()
 	if err != nil {
 		return // shutting down
@@ -594,7 +769,7 @@ func (a *App) flushDownloads() {
 			return
 		}
 	}
-	if tx.Commit() == nil {
+	if saved = tx.Commit() == nil; saved {
 		a.assetGen.Add(1)
 	}
 }

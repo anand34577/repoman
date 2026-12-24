@@ -21,7 +21,8 @@ In rough order of importance:
 - [ ] **Serve over HTTPS** — built-in TLS or a reverse proxy ([configuration](configuration.md#https)).
 - [ ] **Decide on anonymous access** (*Settings → General*). On by default: anyone who can reach the server can
       download from repositories not marked private. Turn it off, or mark sensitive repositories **Private**,
-      unless the whole network is trusted. Publishing always requires an account.
+      unless the whole network is trusted. A group that contains a private repository serves its files to whoever can
+      read the group, so mark such groups private too. Publishing always requires an account.
 - [ ] **Behind a reverse proxy, set `RM_TRUSTED_PROXIES` and the Base URL** ([why](configuration.md#behind-a-reverse-proxy)).
 - [ ] **Give people their own accounts** with the lowest role that works, instead of sharing `admin`.
 - [ ] **Use tokens, not passwords, in tools** — one per machine or pipeline, with the narrowest scope and an
@@ -77,13 +78,16 @@ On top of the role, each repository's **Access** tab can set a per-user level:
 
 Evaluation order: administrators always have full access → a per-repository override, if one exists →
 otherwise the role (developer = write, viewer = read). Not signed in: read, if anonymous access is on and the
-repository is not private; nothing otherwise.
+repository is not private; nothing otherwise. Access to a group is decided on the group alone, not on each member:
+whoever may read the group can download what its members hold, including private ones. This is intended, so that one
+public address can offer selected private repositories.
 
 Typical patterns:
 
 - *A team may publish only to its own repository:* make its members **viewers** and give them `write` on that
   repository.
-- *A sensitive repository:* mark it **Private** and set `none` for everyone who should not see it.
+- *A sensitive repository:* mark it **Private**, set `none` for everyone who should not see it, and keep it out of
+  groups those people can read.
 - *A CI account:* a dedicated **developer** user per pipeline, with a read & publish token.
 
 A request for a repository the caller cannot read is answered as if the repository did not exist in the
@@ -199,7 +203,8 @@ configuration export. But anyone who can read the data directory or a backup of 
   (Trivy, Grype, OSV-Scanner, `npm audit`, `pip-audit`) — pointing at RepoMan for downloads.
 - A proxy gives you **immutability**: once cached, an artifact cannot be swapped upstream without you
   noticing, and a version deleted upstream stays available to your builds.
-- Hosted repositories refuse to overwrite a published version unless *Allow redeploy* is on.
+- Hosted repositories refuse to overwrite a published version unless *Allow redeploy* is on, also when several uploads
+  of the same file arrive at the same moment.
 - The audit log records who published or deleted what, and when.
 - Release archives and the container image carry signed **build provenance** (verify with
   `gh attestation verify`), and `SHA256SUMS` lists every archive's checksum.

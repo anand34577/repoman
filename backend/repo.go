@@ -31,13 +31,44 @@ func (a *App) resolve(ctx context.Context, repo *Repo, p string, hdr http.Header
 		if depth > 5 { // nested groups loop guard
 			return nil, errNotFound
 		}
+		var failed error
 		for _, m := range a.members(repo) {
-			if x, err := a.resolve(ctx, m, p, hdr, depth+1); err == nil {
+			x, err := a.resolve(ctx, m, p, hdr, depth+1)
+			if err == nil {
 				return x, nil
 			}
+			failed = outage(failed, err)
+			if sink, _ := ctx.Value(streamKey{}).(*streamSink); sink != nil && sink.started {
+				return nil, err // this member's download broke off halfway: another member's copy cannot complete it
+			}
 		}
+		return nil, orNotFound(failed)
 	}
 	return nil, errNotFound
+}
+
+// A group (or a list merged from several repositories) that finds nothing must not say "not found" when it could
+// not ask everyone: build tools remember that answer and stop looking. outage keeps the first error that means
+// "could not ask"; orNotFound turns it, or its absence, into the group's answer.
+func outage(first, err error) error {
+	if first != nil || isMissing(err) {
+		return first
+	}
+	return err
+}
+
+func orNotFound(err error) error {
+	if err == nil {
+		return errNotFound
+	}
+	return err
+}
+
+// isMissing reports whether an error means the item is not there. An upstream refusing one item (401 and 403
+// are how registries answer for images that do not exist) counts as missing; failing or limiting requests does not.
+func isMissing(err error) bool {
+	var st upstreamStatus
+	return err == nil || errors.Is(err, errNotFound) || (errors.As(err, &st) && st.code < 500 && st.code != http.StatusTooManyRequests)
 }
 
 const negativeCacheTTL = 5 * time.Minute
@@ -399,7 +430,10 @@ func (a *App) registryToken(ctx context.Context, repo *Repo, challenge string) (
 		return "", err
 	}
 	defer resp.Body.Close()
-	var body struct{ Token, AccessToken string }
+	var body struct {
+		Token       string `json:"token"`
+		AccessToken string `json:"access_token"` // OAuth 2 name, the only one some registries send
+	}
 	if resp.StatusCode != 200 {
 		return "", upstreamStatus{"registry token service " + req.URL.Host, resp.StatusCode, resp.Status}
 	}
@@ -528,17 +562,25 @@ func validPath(p string) bool {
 	return p != "" && path.Clean(p) == p && !strings.HasPrefix(p, "/") && p != ".." && !strings.HasPrefix(p, "../")
 }
 
-func (a *App) checkRedeploy(repo *Repo, p string) error {
+// checkRedeploy applies the repository's redeploy rule to an upload of path p. Handlers call it early, to refuse
+// before reading the body; assetMeta.Guard makes the decision that counts, under the write lock.
+func (a *App) checkRedeploy(repo *Repo, p string) error { return a.checkRedeployOf(repo, p, "") }
+
+func (a *App) checkRedeployOf(repo *Repo, p, sha string) error {
 	if repo.AllowRedeploy {
 		return nil
 	}
 	if repo.Format == "maven" && (strings.Contains(p, "SNAPSHOT") || strings.Contains(path.Base(p), "maven-metadata.xml")) {
 		return nil
 	}
-	if _, err := a.findAsset(repo.Name, p); err == nil {
-		return httpErr{400, "repository does not allow updating assets: " + p}
+	x, err := a.findAsset(repo.Name, p)
+	if err != nil {
+		return nil
 	}
-	return nil
+	if (sha == "" || sha == x.Blob) && !a.blobs.Has(x.Blob, x.Size) {
+		return nil // the stored file is lost or damaged: uploading the same content again repairs it
+	}
+	return httpErr{400, "repository does not allow updating assets: " + p}
 }
 
 func (a *App) baseURL(r *http.Request) string {
@@ -689,7 +731,7 @@ func (a *App) rawHandler(w http.ResponseWriter, r *http.Request, repo *Repo, p s
 			return
 		}
 		comp, ver := componentOf(repo.Format, p)
-		if _, err := a.putAsset(repo.Name, p, r.Body, assetMeta{Component: comp, Version: ver, Uploader: u.Username}); err != nil {
+		if _, err := a.putAsset(repo.Name, p, r.Body, assetMeta{Component: comp, Version: ver, Uploader: u.Username, Guard: repo}); err != nil {
 			resolveError(w, err)
 			return
 		}
@@ -720,12 +762,19 @@ func (a *App) reindex(name string) error {
 		return nil
 	}
 	switch repo.Format {
-	case "apt":
-		return a.aptReindex(repo)
-	case "yum":
-		return a.yumReindex(repo)
+	case "apt", "yum":
+		return a.rebuilds.do(name, func() error {
+			repo, err := a.getRepo(name) // its settings may have changed while this waited
+			switch {
+			case err != nil:
+				return nil // deleted meanwhile
+			case repo.Format == "apt":
+				return a.aptReindex(repo)
+			}
+			return a.yumReindex(repo)
+		})
 	case "npm":
-		return a.npmPrune(repo)
+		return a.npmPrune(repo, "")
 	}
 	return nil
 }

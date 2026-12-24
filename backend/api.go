@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -120,7 +121,7 @@ func (a *App) view(u *User, repo *Repo, stats map[string]repoView) repoView {
 func (a *App) repoStats() (map[string]repoView, error) {
 	return a.repoTotals.get("", a.assetGen.Load(), func() (map[string]repoView, error) {
 		stats := map[string]repoView{}
-		rows, err := a.db.Query(`SELECT repo, COUNT(*), COALESCE(SUM(size),0), COALESCE(SUM(downloads),0) FROM assets GROUP BY repo`)
+		rows, err := a.db.Query(`SELECT repo, assets, size, downloads FROM repo_totals WHERE repo!=''`)
 		if err != nil {
 			return nil, err
 		}
@@ -152,12 +153,14 @@ func repoIn(col string, repos []string, all bool) (string, []any) {
 
 // storedTotals counts the distinct content files behind the given repositories and their bytes on disk.
 func (a *App) storedTotals(repos []string, all bool) (files, bytes int64, err error) {
-	in, args := repoIn("repo", repos, all)
-	key := "*" // every repository
-	if !all {
-		key = strings.Join(repos, "\x00")
+	if all { // every repository: kept as a running total
+		if err := a.db.QueryRow(`SELECT assets, size FROM repo_totals WHERE repo=''`).Scan(&files, &bytes); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return 0, 0, err
+		}
+		return files, bytes, nil
 	}
-	v, err := a.storedBytes.get(key, a.assetGen.Load(), func() (v [2]int64, err error) {
+	in, args := repoIn("repo", repos, all)
+	v, err := a.storedBytes.get(strings.Join(repos, "\x00"), a.assetGen.Load(), func() (v [2]int64, err error) {
 		err = a.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(size),0) FROM (SELECT MAX(size) AS size FROM assets WHERE 1`+in+` GROUP BY blob)`, args...).Scan(&v[0], &v[1])
 		return v, err
 	})
@@ -261,7 +264,7 @@ func (a *App) createRepoAPI(w http.ResponseWriter, r *http.Request, u *User) (an
 	if err := a.validateRepo(&repo); err != nil {
 		return nil, err
 	}
-	repo.CreatedAt, repo.InvalidatedAt = time.Now().Unix(), 0
+	repo.CreatedAt, repo.InvalidatedAt, repo.Deleting = time.Now().Unix(), 0, false
 	if err := a.saveRepo(&repo); err != nil {
 		return nil, err
 	}
@@ -283,6 +286,7 @@ func (a *App) updateRepoAPI(w http.ResponseWriter, r *http.Request, u *User) (an
 	}
 	// name, format and type are fixed after creation
 	repo.Name, repo.Format, repo.Type, repo.CreatedAt, repo.InvalidatedAt = old.Name, old.Format, old.Type, old.CreatedAt, old.InvalidatedAt
+	repo.Deleting = false
 	if repo.RemotePassword == "" && repo.RemoteUsername == old.RemoteUsername {
 		repo.RemotePassword = old.RemotePassword // blank means "unchanged"
 	}
@@ -308,11 +312,8 @@ func (a *App) deleteRepoAPI(w http.ResponseWriter, r *http.Request, u *User) (an
 	if err != nil {
 		return nil, err
 	}
-	list, err := a.deleteAssets("repo=?", repo.Name)
+	done, err := a.startDrop(repo, u)
 	if err != nil {
-		return nil, err
-	}
-	if _, err := a.db.Exec(`DELETE FROM repositories WHERE name=?`, repo.Name); err != nil {
 		return nil, err
 	}
 	all, _ := a.listRepos()
@@ -325,8 +326,12 @@ func (a *App) deleteRepoAPI(w http.ResponseWriter, r *http.Request, u *User) (an
 	a.health.Delete(repo.Name)
 	a.forgetNotFound(repo.Name) // a new repository of the same name starts with a clean slate
 	a.quotaWarned.Delete(repo.Name)
-	a.audit(u, "repository.delete", repo.Name, len(list), "assets")
-	return nil, nil
+	select { // a small repository is gone by the time the caller gets an answer
+	case <-done:
+		return nil, nil
+	case <-time.After(3 * time.Second):
+		return map[string]bool{"deleting": true}, nil
+	}
 }
 
 func (a *App) testRemoteAPI(w http.ResponseWriter, r *http.Request, u *User) (any, error) {
@@ -343,8 +348,9 @@ func (a *App) testRemoteAPI(w http.ResponseWriter, r *http.Request, u *User) (an
 		return remoteTest{Message: "Enter a complete URL such as https://repo.example.com"}, nil
 	}
 	res := a.testRemote(r.Context(), &repo)
-	if repo.Name != "" {
-		if _, err := a.getRepo(repo.Name); err == nil {
+	if repo.Name != "" { // only the saved upstream says something about the repository's health, not a URL being tried out
+		if old, err := a.getRepo(repo.Name); err == nil && old.RemoteURL == repo.RemoteURL &&
+			old.RemoteUsername == repo.RemoteUsername && old.RemotePassword == repo.RemotePassword {
 			a.recordHealth(repo.Name, map[bool]error{false: errString(res.Message)}[res.OK])
 		}
 	}
@@ -374,6 +380,17 @@ type browseEntry struct {
 	Asset  *Asset `json:"asset,omitempty"`
 }
 
+// servedBy is a condition (alias a) that lists a path held by several members of a group once: as the member that
+// would serve it, the first in order.
+func servedBy(members []string) (string, []any) {
+	if len(members) < 2 {
+		return "", nil
+	}
+	order := "," + strings.Join(members, ",") + ","
+	return ` AND NOT EXISTS (SELECT 1 FROM assets b WHERE b.path=a.path AND b.repo IN (` + placeholders(len(members)) + `)
+		AND instr(?, ',' || b.repo || ',') < instr(?, ',' || a.repo || ','))`, append(anySlice(members), order, order)
+}
+
 // browseAPI lists one folder: subfolders first, then files, each by name. Folders are folded in SQL, so a
 // folder holding a million artifacts returns one page without loading them; ?q= filters names, ?offset=/?limit= page.
 func (a *App) browseAPI(w http.ResponseWriter, r *http.Request, u *User) (any, error) {
@@ -387,13 +404,17 @@ func (a *App) browseAPI(w http.ResponseWriter, r *http.Request, u *User) (any, e
 	}
 	filter := strings.ToLower(r.URL.Query().Get("q"))
 	limit, offset := pageParams(r, 1000)
-	under, uargs := prefixWhere(prefix)
 	held, hargs := a.repoIs(repo)
-	uargs = append(hargs, uargs...)
+	// subfolders, added up from the running totals of the folders below this one
 	start := utf8.RuneCountInString(prefix) + 1 // substr counts characters, not bytes
-	rows, err := a.db.Query(`SELECT substr(rest, 1, instr(rest, '/')-1) AS dir, COUNT(*), SUM(size)
-		FROM (SELECT substr(path, ?) AS rest, size FROM assets WHERE `+held+under+`)
-		WHERE instr(rest, '/') > 0 GROUP BY dir ORDER BY dir`, append([]any{start}, uargs...)...)
+	below, bargs := ` AND dir>''`, []any{}
+	if prefix != "" {
+		_, bargs = prefixWhere(prefix)
+		below = ` AND dir>? AND dir<?`
+	}
+	rows, err := a.db.Query(`SELECT substr(rest, 1, instr(rest, '/')-1) AS name, SUM(assets), SUM(size)
+		FROM (SELECT substr(dir, ?) AS rest, assets, size FROM folders WHERE `+held+below+`) GROUP BY name ORDER BY name`,
+		append(append([]any{start}, hargs...), bargs...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -408,17 +429,18 @@ func (a *App) browseAPI(w http.ResponseWriter, r *http.Request, u *User) (any, e
 	}
 	rows.Close()
 
-	files := `WHERE ` + held + under + ` AND instr(substr(path, ?), '/')=0 AND substr(path, ?) LIKE ? ESCAPE '\'`
-	fargs := append(append([]any{}, uargs...), start, start, "%"+likeEscape(filter)+"%")
-	if members := a.holders(repo); repo.Type == "group" && len(members) > 1 {
-		// a path held by several members is listed once, as the member that would serve it (the first)
-		order := "," + strings.Join(members, ",") + ","
-		files += ` AND NOT EXISTS (SELECT 1 FROM assets b WHERE b.path=a.path AND b.repo IN (` + placeholders(len(members)) + `)
-			AND instr(?, ',' || b.repo || ',') < instr(?, ',' || a.repo || ','))`
-		fargs = append(append(fargs, anySlice(members)...), order, order)
+	members := a.holders(repo)
+	files, fargs := `WHERE `+held+` AND `+dirOf("a.path")+`=?`, append(append([]any{}, hargs...), prefix)
+	if filter != "" {
+		files += ` AND substr(a.path, ?) LIKE ? ESCAPE '\'`
+		fargs = append(fargs, start, "%"+likeEscape(filter)+"%")
 	}
+	once, oargs := servedBy(members)
+	files, fargs = files+once, append(fargs, oargs...)
 	var nfiles int
-	if err := a.db.QueryRow(`SELECT COUNT(*) FROM assets a `+files, fargs...).Scan(&nfiles); err != nil {
+	if filter == "" && len(members) == 1 {
+		a.db.QueryRow(`SELECT assets FROM folders WHERE repo=? AND dir=?`, members[0], prefix).Scan(&nfiles)
+	} else if err := a.db.QueryRow(`SELECT COUNT(*) FROM assets a `+files, fargs...).Scan(&nfiles); err != nil {
 		return nil, err
 	}
 	setTotal(w, len(folders)+nfiles)
@@ -460,7 +482,8 @@ type versionView struct {
 
 type componentView struct {
 	Name      string        `json:"name"`
-	Versions  []versionView `json:"versions"`
+	Versions  []versionView `json:"versions"` // the newest maxVersions
+	NVersions int           `json:"versionCount"`
 	Assets    int           `json:"assets"`
 	Size      int64         `json:"size"`
 	Downloads int64         `json:"downloads"`
@@ -468,8 +491,11 @@ type componentView struct {
 }
 
 var componentSort = map[string]string{
-	"name": "component", "updated": "MAX(updated_at) DESC", "downloads": "SUM(downloads) DESC", "size": "SUM(size) DESC",
+	"name": "name", "updated": "MAX(updated_at) DESC", "downloads": "SUM(downloads) DESC", "size": "SUM(size) DESC",
 }
+
+// maxVersions bounds the versions sent along with a package; /package/versions pages through all of them.
+const maxVersions = 100
 
 // componentsAPI groups a repository's assets by component and version, one page of components at a time.
 func (a *App) componentsAPI(w http.ResponseWriter, r *http.Request, u *User) (any, error) {
@@ -480,21 +506,24 @@ func (a *App) componentsAPI(w http.ResponseWriter, r *http.Request, u *User) (an
 	limit, offset := pageParams(r, 1000)
 	order := componentSort[r.URL.Query().Get("sort")]
 	if order == "" {
-		order = "component"
+		order = "name"
 	}
-	if order != "component" {
-		order += ", component"
+	if order != "name" {
+		order += ", name"
 	}
 	held, hargs := a.repoIs(repo)
-	where := `WHERE ` + held + ` AND component!='' AND uploader!='system' AND component LIKE ? ESCAPE '\'`
-	args := append(hargs, "%"+likeEscape(r.URL.Query().Get("q"))+"%")
+	where, args := `WHERE `+held, append([]any{}, hargs...)
+	if q := r.URL.Query().Get("q"); q != "" {
+		where += ` AND name LIKE ? ESCAPE '\'`
+		args = append(args, "%"+likeEscape(q)+"%")
+	}
 	var total int
-	if err := a.db.QueryRow(`SELECT COUNT(DISTINCT component) FROM assets `+where, args...).Scan(&total); err != nil {
+	if err := a.db.QueryRow(`SELECT COUNT(DISTINCT name) FROM components `+where, args...).Scan(&total); err != nil {
 		return nil, err
 	}
 	setTotal(w, total)
-	rows, err := a.db.Query(`SELECT component, COUNT(*), SUM(size), SUM(downloads), MAX(updated_at) FROM assets `+where+`
-		GROUP BY component ORDER BY `+order+` LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	rows, err := a.db.Query(`SELECT name, SUM(assets), SUM(size), SUM(downloads), MAX(updated_at) FROM components `+where+`
+		GROUP BY name ORDER BY `+order+` LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 	if err != nil {
 		return nil, err
 	}
@@ -523,7 +552,10 @@ func (a *App) componentsAPI(w http.ResponseWriter, r *http.Request, u *User) (an
 		var name string
 		var v versionView
 		rows.Scan(&name, &v.Version, &v.Assets, &v.Size, &v.Downloads, &v.UpdatedAt)
-		byName[name].Versions = append(byName[name].Versions, v)
+		c := byName[name]
+		if c.NVersions++; c.NVersions <= maxVersions {
+			c.Versions = append(c.Versions, v)
+		}
 	}
 	return out, rows.Err()
 }
@@ -624,7 +656,7 @@ func (a *App) uploadAPI(w http.ResponseWriter, r *http.Request, u *User) (any, e
 				break
 			}
 			comp, ver := componentOf(repo.Format, p)
-			x, err = a.putAsset(repo.Name, p, f, assetMeta{Component: comp, Version: ver, Uploader: u.Username})
+			x, err = a.putAsset(repo.Name, p, f, assetMeta{Component: comp, Version: ver, Uploader: u.Username, Guard: repo})
 			if err == nil {
 				a.audit(u, "asset.upload", repo.Name+"/"+p)
 			}
@@ -791,7 +823,6 @@ func (a *App) searchAPI(w http.ResponseWriter, r *http.Request, u *User) (any, e
 		order = searchSort["updated"]
 	}
 	text, ops := parseSearch(q.Get("q"))
-	like := "%" + likeEscape(text) + "%"
 	repoName, format := q.Get("repo"), q.Get("format")
 	if ops["repo"] != "" {
 		repoName = ops["repo"]
@@ -799,62 +830,143 @@ func (a *App) searchAPI(w http.ResponseWriter, r *http.Request, u *User) (any, e
 	if ops["format"] != "" {
 		format = ops["format"]
 	}
-	in, inArgs := repoIn("a.repo", repos, all)
-	// a group stores nothing itself: searching it means searching its members
-	if g, err := a.getRepo(repoName); err == nil && g.Type == "group" {
-		repoName = ""
-		held := a.holders(g)
-		if len(held) == 0 {
-			in += " AND 0"
-		} else {
-			in += " AND a.repo IN (" + placeholders(len(held)) + ")"
-			inArgs = append(inArgs, anySlice(held)...)
+	if repoName != "" || format != "" {
+		if repos = a.narrow(repos, repoName, format); len(repos) == 0 {
+			setTotal(w, 0)
+			return []*Asset{}, nil
 		}
+		all = false
 	}
-	for _, f := range searchFilters(ops) { // field operators: version:, uploader:, sha256:
-		in += f.sql
-		inArgs = append(inArgs, f.args...)
+
+	// what a match must satisfy, whichever way it is found
+	filters, args := ` AND a.path NOT LIKE '%/blobs/sha256:%' AND a.uploader!='system'`, []any{}
+	ofs := searchFilters(ops) // field operators: version:, uploader:, sha256:
+	for _, f := range ofs {
+		filters, args = filters+f.sql, append(args, f.args...)
 	}
-	args := append([]any{like, repoName, format}, inArgs...)
-	// One repository: a small one is read through its own index and sorted; in a large one, walking
-	// the requested order and skipping other repositories fills a page sooner.
-	repoIs := ` AND (?2='' OR a.repo=?2)`
-	if stats, err := a.repoStats(); err == nil && repoName != "" && stats[repoName].AssetCount < 20000 {
-		repoIs = ` AND a.repo=?2`
+	in, inArgs := repoIn("a.repo", repos, all)
+	matches, margs := filters+in, append(append([]any{}, args...), inArgs...)
+	like := ""
+	if text != "" {
+		like = "%" + likeEscape(text) + "%"
+		matches += ` AND (a.path LIKE ? ESCAPE '\' OR a.component LIKE ? ESCAPE '\')`
+		margs = append(margs, like, like)
 	}
-	filters := repoIs + ` AND (?3='' OR r.format=?3) AND a.path NOT LIKE '%/blobs/sha256:%' AND a.uploader!='system'` + in
-	// Without the index: scan assets in the requested order until the page is full.
-	where := `JOIN repositories r ON r.name=a.repo
-		WHERE (?1='%%' OR a.path LIKE ?1 ESCAPE '\' OR a.component LIKE ?1 ESCAPE '\')` + filters
-	count := "FROM assets a " + where
-	if a.searchIndex && indexedTerm(text) {
-		// With it: read matches straight from the substring index (CROSS JOIN pins it as the driving table).
-		count = `FROM assets_fts f CROSS JOIN assets a ON a.id=f.rowid JOIN repositories r ON r.name=a.repo WHERE f.text LIKE ?1` + filters
-		ids, err := a.assetIDs(`SELECT a.id `+count+` LIMIT ?`, append(args, sparseMatches+1)...)
+	page := func(ids []any) (any, error) { // few candidates: check them all, sort them and cut out the page
+		if len(ids) == 0 {
+			setTotal(w, 0)
+			return []*Asset{}, nil
+		}
+		where, wargs := `WHERE a.id IN (`+placeholders(len(ids))+`)`+matches, append(ids, margs...)
+		var total int
+		if err := a.db.QueryRow(`SELECT COUNT(*) FROM assets a `+where, wargs...).Scan(&total); err != nil {
+			return nil, err
+		}
+		setTotal(w, total)
+		list, err := a.queryAssets(where+` ORDER BY `+order+` LIMIT ? OFFSET ?`, append(wargs, limit, offset)...)
+		return orEmpty(list), err
+	}
+
+	// Look for the condition that leaves few candidates: each probe reads one index and stops early.
+	for _, f := range ofs {
+		ids, err := a.assetIDs(`SELECT a.id FROM assets a WHERE 1`+f.sql+` LIMIT ?`, append(append([]any{}, f.args...), sparseMatches+1)...)
 		if err != nil {
 			return nil, err
 		}
-		if len(ids) <= sparseMatches { // few matches: that is all of them; sort them and cut out the page
-			setTotal(w, len(ids))
-			if len(ids) == 0 {
-				return []*Asset{}, nil
-			}
-			list, err := a.queryAssets(`WHERE a.id IN (`+placeholders(len(ids))+`) ORDER BY `+order+` LIMIT ? OFFSET ?`, append(ids, limit, offset)...)
-			if list == nil {
-				list = []*Asset{}
-			}
-			return list, err
+		if len(ids) <= sparseMatches {
+			return page(ids)
 		}
-		// a common term: the scan below fills a page quickly, and the index counts the matches
 	}
-	list, err := a.queryAssets(where+` ORDER BY `+order+` LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	count, cargs := `FROM assets a WHERE 1`+matches, margs
+	if fts, fargs := a.textIndex(text); fts != "" {
+		ids, err := a.assetIDs(`SELECT f.rowid FROM assets_fts f WHERE `+fts+` LIMIT ?`, append(append([]any{}, fargs...), sparseMatches+1)...)
+		if err != nil {
+			return nil, err
+		}
+		if len(ids) <= sparseMatches {
+			return page(ids)
+		}
+		// a common term, perhaps rare within the other filters (CROSS JOIN pins the index as the driving table)
+		count, cargs = `FROM assets_fts f CROSS JOIN assets a ON a.id=f.rowid WHERE `+fts+matches, append(fargs, margs...)
+		if len(ofs) > 0 || !all {
+			if ids, err = a.assetIDs(`SELECT a.id `+count+` LIMIT ?`, append(append([]any{}, cargs...), sparseMatches+1)...); err != nil {
+				return nil, err
+			}
+			if len(ids) <= sparseMatches {
+				return page(ids)
+			}
+		}
+	}
+
+	if fts, _ := a.textIndex(text); fts == "" && text != "" {
+		// Too short for the text index: read names from their own index, which is a fraction of the table. A rare
+		// term is settled here; a common one stops this early and is found quickly below.
+		ids, err := a.assetIDs(`SELECT a.id FROM assets a INDEXED BY assets_name WHERE a.path LIKE ? ESCAPE '\' OR a.component LIKE ? ESCAPE '\' LIMIT ?`, like, like, sparseMatches+1)
+		if err != nil {
+			return nil, err
+		}
+		if len(ids) <= sparseMatches {
+			return page(ids)
+		}
+	}
+
+	// Many matches. Walking the requested order fills a page quickly, except when the repositories asked for hold
+	// only a small part of everything: then their own index is read and sorted.
+	walk := matches
+	if stats, err := a.repoStats(); err == nil && !all {
+		var held, total int64
+		for _, v := range stats {
+			total += v.AssetCount
+		}
+		for _, n := range repos {
+			held += stats[n].AssetCount
+		}
+		if held > max(20000, total/10) {
+			walk = strings.Replace(matches, " AND a.repo IN", " AND +a.repo IN", 1) // "+": not through the repository index
+		}
+	}
+	list, err := a.queryAssets(`WHERE 1`+walk+` ORDER BY `+order+` LIMIT ? OFFSET ?`, append(append([]any{}, margs...), limit, offset)...)
 	if err != nil {
 		return nil, err
 	}
+	return orEmpty(list), a.setPageTotal(w, len(list), limit, offset, count, cargs...)
+}
+
+func orEmpty(list []*Asset) []*Asset {
 	if list == nil {
-		list = []*Asset{}
+		return []*Asset{}
 	}
-	return list, a.setPageTotal(w, len(list), limit, offset, count, args...)
+	return list
+}
+
+// narrow keeps the repositories that a search for one repository or format covers. A group stores nothing
+// itself: searching it means searching its members.
+func (a *App) narrow(repos []string, name, format string) []string {
+	want := map[string]bool{name: true}
+	if g, err := a.getRepo(name); err == nil && g.Type == "group" {
+		want = map[string]bool{}
+		for _, n := range a.holders(g) {
+			want[n] = true
+		}
+	}
+	formatOf := map[string]string{}
+	if format != "" {
+		list, _ := a.listRepos()
+		for _, r := range list {
+			formatOf[r.Name] = r.Format
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(repos), func(n string) bool {
+		return (name != "" && !want[n]) || (format != "" && formatOf[n] != format)
+	})
+}
+
+// textIndex is the condition that finds a search text in the trigram index, or "" when it cannot.
+func (a *App) textIndex(text string) (string, []any) {
+	if !a.searchIndex || !indexedTerm(text) {
+		return "", nil
+	}
+	return `f.text LIKE ?`, []any{"%" + text + "%"}
 }
 
 func (a *App) assetIDs(query string, args ...any) ([]any, error) {
@@ -881,7 +993,10 @@ func (a *App) deleteAssetAPI(w http.ResponseWriter, r *http.Request, u *User) (a
 		return nil, errNotFound
 	}
 	repo, err := a.getRepo(list[0].Repo)
-	if err != nil || !a.can(u, repo, true) {
+	if err != nil || !a.can(u, repo, false) {
+		return nil, errNotFound // same answer as for an unknown id: hidden repositories are not named
+	}
+	if !a.can(u, repo, true) {
 		return nil, httpErr{403, "you don't have write access to " + list[0].Repo}
 	}
 	if _, err := a.removeAssets("id=?", id); err != nil {
@@ -1004,8 +1119,10 @@ func (a *App) statsAPI(w http.ResponseWriter, r *http.Request, u *User) (any, er
 
 // ---------- users ----------
 
-func (a *App) users() ([]*User, error) {
-	rows, err := a.db.Query(`SELECT ` + userCols + ` FROM users u ORDER BY username`)
+func (a *App) users() ([]*User, error) { return a.queryUsers(` ORDER BY username`) }
+
+func (a *App) queryUsers(where string, args ...any) ([]*User, error) {
+	rows, err := a.db.Query(`SELECT `+userCols+` FROM users u`+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1021,8 +1138,47 @@ func (a *App) users() ([]*User, error) {
 	return out, nil
 }
 
+// listUsersAPI returns one page of users; ?q= matches name and email, ?role= the role, ?override= having their
+// own access level on that repository.
 func (a *App) listUsersAPI(w http.ResponseWriter, r *http.Request, u *User) (any, error) {
-	return a.users()
+	q := r.URL.Query()
+	limit, offset := pageParams(r, 1000)
+	where, args := ` WHERE 1`, []any{}
+	if s := q.Get("q"); s != "" {
+		like := "%" + likeEscape(s) + "%"
+		where, args = where+` AND (username LIKE ? ESCAPE '\' OR email LIKE ? ESCAPE '\')`, append(args, like, like)
+	}
+	if s := q.Get("role"); s != "" {
+		where, args = where+` AND role=?`, append(args, s)
+	}
+	if s := q.Get("override"); s != "" { // users with their own access level on this repository
+		where, args = where+` AND username IN (SELECT username FROM repo_perms WHERE repo=?)`, append(args, s)
+	}
+	var total int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM users`+where, args...).Scan(&total); err != nil {
+		return nil, err
+	}
+	setTotal(w, total)
+	return a.queryUsers(where+` ORDER BY username LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+}
+
+// userStatsAPI counts users per role for the Users page.
+func (a *App) userStatsAPI(w http.ResponseWriter, r *http.Request, u *User) (any, error) {
+	rows, err := a.db.Query(`SELECT role, COUNT(*), SUM(disabled) FROM users GROUP BY role`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{roleViewer: 0, roleDeveloper: 0, roleAdmin: 0, "total": 0, "disabled": 0}
+	for rows.Next() {
+		var role string
+		var n, off int
+		rows.Scan(&role, &n, &off)
+		out[role] += n
+		out["total"] += n
+		out["disabled"] += off
+	}
+	return out, rows.Err()
 }
 
 type userBody struct {
@@ -1053,6 +1209,11 @@ func (a *App) updateUserAPI(w http.ResponseWriter, r *http.Request, u *User) (an
 	}
 	if name == u.Username && (b.Role != roleAdmin || b.Disabled) {
 		return nil, httpErr{400, "you can't remove your own admin role or disable yourself"}
+	}
+	if b.Password != "" { // before anything is saved: a rejected update must change nothing
+		if err := validPassword(b.Password); err != nil {
+			return nil, err
+		}
 	}
 	res, err := a.db.Exec(`UPDATE users SET email=?, role=?, disabled=? WHERE username=?`, b.Email, b.Role, b.Disabled, name)
 	if err != nil {

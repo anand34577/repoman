@@ -5,7 +5,8 @@
 </p>
 
 **A self-hosted artifact repository manager in a single binary.** Host your own builds, cache the public
-registries, and give every tool one URL to pull from — for Maven, npm, PyPI, Docker, Go, APT, YUM, Conda and plain files.
+registries, and give every tool one URL to pull from — for Maven, npm, PyPI, Docker, Go, Cargo, pub, APT, YUM, Alpine, Conda,
+Hugging Face, Git LFS and plain files.
 
 RepoMan is one static Go executable with the web UI embedded, a SQLite database and a deduplicating blob
 store on disk. There is nothing else to install: no JVM, no external database, no Redis, no object store.
@@ -40,7 +41,7 @@ store on disk. There is nothing else to install: no JVM, no external database, n
 
 | | |
 |---|---|
-| **Formats** | Maven · npm · PyPI · Docker/OCI (also Helm charts over OCI) · Go modules · APT · YUM/DNF · Conda · raw files |
+| **Formats** | Maven · npm · PyPI · Docker/OCI (also Helm charts over OCI) · Go modules · Cargo · pub (Dart, Flutter) · APT · YUM/DNF · Alpine · Conda · Hugging Face · Git LFS · raw files |
 | **Repository types** | **Hosted** (your builds), **proxy** (a caching mirror of a remote), **group** (several repositories behind one URL) |
 | **Storage** | Content-addressed: identical files are stored once. Quotas, cleanup policies with dry-run preview, integrity check |
 | **Resilience** | Proxies keep serving cached content when the upstream is down, and tell you when it goes down and comes back |
@@ -63,6 +64,11 @@ Format support in detail:
 | APT | ✓ `.deb`, GPG-signed indexes | ✓ Debian, Ubuntu | — | apt |
 | YUM / DNF | ✓ `.rpm`, signed repodata | ✓ Rocky, Alma, EPEL… | — | dnf, yum |
 | Conda | ✓ `.conda` / `.tar.bz2`, generated repodata | ✓ conda-forge, bioconda, Anaconda | — | conda, mamba, micromamba, pixi |
+| Cargo | ✓ publish, generated index | ✓ crates.io | ✓ merged per crate | cargo |
+| pub | ✓ publish | ✓ pub.dev | ✓ | dart, flutter |
+| Hugging Face | ✓ models, datasets | ✓ huggingface.co | ✓ | huggingface_hub, transformers |
+| Git LFS | ✓ | — | — | git lfs |
+| Alpine | ✓ `.apk`, generated index (unsigned) | ✓ Alpine mirrors | — | apk |
 | Raw | ✓ any file | ✓ | ✓ | curl, wget, anything HTTP |
 
 ## Quick start
@@ -189,7 +195,6 @@ RepoMan aims to do the common things well with very little machinery. What it de
 - **APT and YUM cannot be grouped**: their signed indexes cannot be merged. List several sources in the client instead.
 - **Conda cannot be grouped**: public channel indexes are too large to merge per request. List several channels in `.condarc`.
 - **npm**: `unpublish`, `deprecate`, `dist-tag` and `npm search` are not implemented; delete versions in the UI. `npm audit` is not proxied.
-- **Proxies download a file completely before serving it** the first time; very large first downloads start with a pause.
 - **No vulnerability scanning**, no LDAP/SAML (use OIDC), and SSO does not map provider groups to roles.
 - **Secrets in the database are not encrypted at rest** (upstream passwords, the signing key); protect the data
   directory with file permissions and disk encryption. See [Security](docs/security.md#what-is-stored-and-how).

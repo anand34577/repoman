@@ -84,7 +84,7 @@ func (a *App) ingestDeb(repo *Repo, body io.Reader, u *User) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
-	return x, a.aptReindex(repo)
+	return x, a.reindex(repo.Name)
 }
 
 // storeDeb is ingestDeb without the index rebuild, for callers that store several packages.
@@ -115,7 +115,7 @@ func (a *App) storeDeb(repo *Repo, body io.Reader, u *User) (*Asset, error) {
 	attrs, _ := json.Marshal(info)
 	x, err := a.storeTemp(repo.Name, p, tmp, sha, size, assetMeta{
 		ContentType: "application/vnd.debian.binary-package", Component: info.Package, Version: info.Version,
-		Uploader: u.Username, Attrs: string(attrs),
+		Uploader: u.Username, Attrs: string(attrs), Guard: repo,
 	})
 	if err != nil {
 		return nil, err
@@ -236,8 +236,6 @@ func parseControl(ctrl string) *debInfo {
 
 // aptReindex regenerates Packages and the signed Release/InRelease for a hosted repo.
 func (a *App) aptReindex(repo *Repo) error {
-	a.indexMu.Lock()
-	defer a.indexMu.Unlock()
 	debs, err := a.assetsUnder(repo.Name, "pool/")
 	if err != nil {
 		return err

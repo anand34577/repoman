@@ -24,6 +24,9 @@ func (b *Blobs) Write(r io.Reader, extra ...io.Writer) (tmp, sha string, size in
 	}
 	h := sha256.New()
 	size, err = io.Copy(io.MultiWriter(append([]io.Writer{f, h}, extra...)...), r)
+	if err == nil {
+		err = f.Sync() // on disk before the database says the file exists: a power cut must not leave it empty
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -37,16 +40,30 @@ func (b *Blobs) Write(r io.Reader, extra ...io.Writer) (tmp, sha string, size in
 // Create opens a temp file in the store for a download that is written (and served) while it grows; finish it with storeTemp.
 func (b *Blobs) Create() (*os.File, error) { return os.CreateTemp(b.dir, "tmp-*") }
 
-func (b *Blobs) Commit(tmp, sha string) error {
-	dst := b.path(sha)
-	if _, err := os.Stat(dst); err == nil {
-		return os.Remove(tmp) // already stored
+// Has reports whether the content file exists with the expected size.
+func (b *Blobs) Has(sha string, size int64) bool {
+	st, err := os.Stat(b.path(sha))
+	return err == nil && st.Size() == size
+}
+
+// Commit moves a finished temp file to its place. Content already stored is kept, unless its size is
+// wrong: then the new copy repairs it.
+func (b *Blobs) Commit(tmp, sha string, size int64) error {
+	if b.Has(sha, size) {
+		return os.Remove(tmp)
 	}
+	dst := b.path(sha)
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
 	return os.Rename(tmp, dst)
 }
+
+// SetAside takes a damaged content file out of use without destroying it; the next upload or download of the
+// same content stores a good copy.
+func (b *Blobs) SetAside(sha string) error { return os.Rename(b.path(sha), b.path(sha)+damagedExt) }
+
+const damagedExt = ".damaged"
 
 func (b *Blobs) Discard(tmp string)                { os.Remove(tmp) }
 func (b *Blobs) Open(sha string) (*os.File, error) { return os.Open(b.path(sha)) }

@@ -149,7 +149,7 @@ func (a *App) hfHandler(w http.ResponseWriter, r *http.Request, repo *Repo, p st
 			return
 		}
 		comp, ver := hfComponent(stored)
-		if _, err := a.putAsset(repo.Name, stored, r.Body, assetMeta{Component: comp, Version: ver, Uploader: u.Username}); err != nil {
+		if _, err := a.putAsset(repo.Name, stored, r.Body, assetMeta{Component: comp, Version: ver, Uploader: u.Username, Guard: repo}); err != nil {
 			resolveError(w, err)
 			return
 		}
@@ -175,11 +175,18 @@ func (a *App) hfResolve(ctx context.Context, repo *Repo, p string, depth int) (*
 		return a.hfProxyGet(ctx, repo, p)
 	case "group":
 		if depth <= 5 {
+			var failed error
 			for _, m := range a.members(repo) {
-				if x, err := a.hfResolve(ctx, m, p, depth+1); err == nil {
+				x, err := a.hfResolve(ctx, m, p, depth+1)
+				if err == nil {
 					return x, nil
 				}
+				failed = outage(failed, err)
+				if sink, _ := ctx.Value(streamKey{}).(*streamSink); sink != nil && sink.started {
+					return nil, err // see resolve
+				}
 			}
+			return nil, orNotFound(failed)
 		}
 	}
 	return nil, errNotFound
@@ -232,11 +239,15 @@ func (a *App) hfPost(ctx context.Context, repo *Repo, p string, body []byte, cty
 		return nil, err
 	case "group":
 		if depth <= 5 {
+			var failed error
 			for _, m := range a.members(repo) {
-				if data, err := a.hfPost(ctx, m, p, body, ctype, depth+1); err == nil {
+				data, err := a.hfPost(ctx, m, p, body, ctype, depth+1)
+				if err == nil {
 					return data, nil
 				}
+				failed = outage(failed, err)
 			}
+			return nil, orNotFound(failed)
 		}
 	}
 	return nil, errNotFound
@@ -295,11 +306,15 @@ func (a *App) hfInfo(ctx context.Context, repo *Repo, p string, depth int) (data
 		return data, upstreamAttr(x, "upstreamLink"), err
 	case "group":
 		if depth <= 5 {
+			var failed error
 			for _, m := range a.members(repo) {
-				if data, link, err := a.hfInfo(ctx, m, p, depth+1); err == nil {
+				data, link, err := a.hfInfo(ctx, m, p, depth+1)
+				if err == nil {
 					return data, link, nil
 				}
+				failed = outage(failed, err)
 			}
+			return nil, "", orNotFound(failed)
 		}
 		return nil, "", errNotFound
 	}

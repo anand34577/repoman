@@ -86,7 +86,7 @@ func (a *App) alpineStore(repo *Repo, target string, body io.Reader, u *User) (*
 		return nil, err
 	}
 	attrs, _ := json.Marshal(map[string]string{"entry": entry})
-	x, err := a.storeTemp(repo.Name, p, tmp, sha, size, assetMeta{ContentType: "application/vnd.alpine.apk", Component: name, Version: ver, Uploader: u.Username, Attrs: string(attrs)})
+	x, err := a.storeTemp(repo.Name, p, tmp, sha, size, assetMeta{ContentType: "application/vnd.alpine.apk", Component: name, Version: ver, Uploader: u.Username, Attrs: string(attrs), Guard: repo})
 	if err == nil {
 		a.audit(u, "alpine.upload", repo.Name+"/"+p)
 	}

@@ -100,7 +100,7 @@ func (a *App) ingestRPM(repo *Repo, body io.Reader, target string, u *User) (*As
 	if err != nil {
 		return nil, err
 	}
-	return x, a.yumReindex(repo)
+	return x, a.reindex(repo.Name)
 }
 
 // storeRPM is ingestRPM without the repodata rebuild, for callers that store several packages.
@@ -129,7 +129,7 @@ func (a *App) storeRPM(repo *Repo, body io.Reader, target string, u *User) (*Ass
 	attrs, _ := json.Marshal(pkg)
 	x, err := a.storeTemp(repo.Name, target, tmp, sha, size, assetMeta{
 		ContentType: "application/x-rpm", Component: pkg.Name, Version: pkg.Version + "-" + pkg.Release,
-		Uploader: u.Username, Attrs: string(attrs),
+		Uploader: u.Username, Attrs: string(attrs), Guard: repo,
 	})
 	if err != nil {
 		return nil, err
@@ -353,8 +353,6 @@ func primaryFile(f string) bool {
 
 // yumReindex regenerates repodata/ for a hosted repo and signs repomd.xml.
 func (a *App) yumReindex(repo *Repo) error {
-	a.indexMu.Lock()
-	defer a.indexMu.Unlock()
 	rpms, err := a.queryAssets(`WHERE repo=? AND path LIKE '%.rpm' AND substr(path,1,9)!='repodata/' ORDER BY path`, repo.Name)
 	if err != nil {
 		return err

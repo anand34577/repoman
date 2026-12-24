@@ -1,12 +1,12 @@
 import {
-  ActionIcon, Alert, Badge, Button, Card, Group, Pagination, Select, Stack, Text, TextInput, ThemeIcon, Title, Tooltip,
+  ActionIcon, Alert, Badge, Button, Card, Group, Pagination, Skeleton, Select, Stack, Text, TextInput, ThemeIcon, Title, Tooltip,
 } from '@mantine/core'
 import { useDocumentTitle } from '@mantine/hooks'
 import { modals } from '@mantine/modals'
 import { notifications } from '@mantine/notifications'
 import { IconAlertCircle, IconCheck, IconCopy, IconInfoCircle, IconRefresh } from '@tabler/icons-react'
 import { Component, useEffect, useRef, useState, type ReactNode } from 'react'
-import { useBlocker, useRouteError, useSearchParams } from 'react-router-dom'
+import { Link, useBlocker, useRouteError, useSearchParams } from 'react-router-dom'
 import type { Format, Repo, RepoType } from './api'
 import { formatInfo, FormatIcon } from './formats'
 
@@ -68,7 +68,7 @@ export const FormatBadge = ({ format }: { format: Format }) => (
   </Badge>
 )
 export const TypeBadge = ({ type }: { type: RepoType }) => (
-  <Badge variant="dot" color={typeColor[type]} radius="sm">{type}</Badge>
+  <Badge variant="default" radius="sm" tt="capitalize" className="type-badge" leftSection={<span className="dot" style={{ background: `var(--mantine-color-${typeColor[type]}-6)` }} />}>{type}</Badge>
 )
 
 const statusInfo = {
@@ -80,7 +80,7 @@ export function StatusBadge({ repo }: { repo: Repo }) {
   const s = statusInfo[repo.status ?? 'online']
   return (
     <Tooltip label={repo.health?.lastError && repo.status === 'degraded' ? repo.health.lastError : s.tip} multiline maw={360} withArrow>
-      <Badge variant="light" color={s.color} radius="sm">{s.label}</Badge>
+      <span className="status"><span className="dot" style={{ background: `var(--mantine-color-${s.color}-6)` }} />{s.label}</span>
     </Tooltip>
   )
 }
@@ -126,13 +126,12 @@ export function HelpLabel({ label, help }: { label: string; help: string }) {
 export const notifyError = (e: Error) => notifications.show({ color: 'red', title: 'Something went wrong', message: e.message })
 export const notifyOk = (message: string, title?: string) => notifications.show({ color: 'teal', title, message, icon: <IconCheck size={18} /> })
 
-export function PageHeader({ title, description, action, eyebrow }: { title: string; description?: ReactNode; action?: ReactNode; eyebrow?: string }) {
+export function PageHeader({ title, description, action }: { title: string; description?: ReactNode; action?: ReactNode }) {
   useDocumentTitle(`${title} · RepoMan`)
   return (
-    <Group justify="space-between" mb="xl" align="flex-end" gap="md">
+    <Group justify="space-between" mb="lg" align="center" gap="md">
       <div style={{ minWidth: 0 }}>
-        {eyebrow && <Text size="xs" fw={600} tt="uppercase" c="brand" className="page-eyebrow" mb={4}>{eyebrow}</Text>}
-        <Title order={2}>{title}</Title>
+        <Title order={1} size="h2">{title}</Title>
         {description && <Text c="dimmed" size="sm" maw={720} mt={4}>{description}</Text>}
       </div>
       {action && <div className="page-actions">{action}</div>}
@@ -270,11 +269,49 @@ export function useUnsavedGuard(dirty: boolean) {
 export function EmptyState({ icon, title, children, action }: { icon: ReactNode; title: string; children?: ReactNode; action?: ReactNode }) {
   return (
     <Stack align="center" gap="xs" py={48} px="md" ta="center">
-      <ThemeIcon size={60} radius="xl" variant="light">{icon}</ThemeIcon>
+      <ThemeIcon size={48} radius="lg" variant="light" color="gray">{icon}</ThemeIcon>
       <Text fw={600} mt="xs">{title}</Text>
       {children && <Text size="sm" c="dimmed" maw={460}>{children}</Text>}
       {action && <div style={{ marginTop: 8 }}>{action}</div>}
     </Stack>
+  )
+}
+
+export interface Stat { label: string; value?: ReactNode; hint?: ReactNode; to?: string }
+
+/** Key figures in one row (two by two on phones). A figure without a value yet shows a placeholder, never a zero. */
+export function StatStrip({ stats }: { stats: Stat[] }) {
+  return (
+    <Card padding={0} mb="md" className="stat-strip">
+      {stats.map((s) => {
+        const body = (
+          <>
+            <Text size="sm" c="dimmed" truncate="end">{s.label}</Text>
+            {s.value === undefined ? <Skeleton h={22} w={72} my={5} /> : <div className="stat-value">{s.value}</div>}
+            {s.hint && <Text size="xs" c="dimmed" component="div" lineClamp={2}>{s.hint}</Text>}
+          </>
+        )
+        return s.to ? <Link key={s.label} to={s.to} className="stat">{body}</Link> : <div key={s.label} className="stat">{body}</div>
+      })}
+    </Card>
+  )
+}
+
+/** Save and discard for a long form. It floats over the page only while there is something to save. */
+export function SaveBar({ dirty, busy, disabled, label = 'Save changes', onSave, onDiscard }: {
+  dirty: boolean; busy: boolean; disabled?: boolean; label?: string; onSave: () => void; onDiscard: () => void
+}) {
+  if (!dirty) return null
+  return (
+    <Card padding="sm" shadow="lg" className="save-bar" role="region" aria-label="Unsaved changes">
+      <Group justify="space-between">
+        <Text size="sm" fw={500} pl={4}>You have unsaved changes</Text>
+        <Group gap="xs">
+          <Button variant="default" onClick={onDiscard} disabled={busy}>Discard</Button>
+          <Button onClick={onSave} loading={busy} disabled={disabled}>{label}</Button>
+        </Group>
+      </Group>
+    </Card>
   )
 }
 

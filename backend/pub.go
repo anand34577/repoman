@@ -105,6 +105,7 @@ func pubWrite(w http.ResponseWriter, code int, v any) {
 // pubVersions lists a package's versions as pub's version objects, merged across group members (first wins).
 func (a *App) pubVersions(ctx context.Context, repo *Repo, name, base string, depth int) ([]map[string]any, error) {
 	var out []map[string]any
+	var failed error
 	switch repo.Type {
 	case "hosted":
 		list, err := a.assetsUnder(repo.Name, "api/archives/"+name+"-")
@@ -148,6 +149,7 @@ func (a *App) pubVersions(ctx context.Context, repo *Repo, name, base string, de
 		for _, m := range a.members(repo) {
 			vers, err := a.pubVersions(ctx, m, name, base, depth+1)
 			if err != nil {
+				failed = outage(failed, err)
 				continue
 			}
 			for _, v := range vers {
@@ -159,7 +161,7 @@ func (a *App) pubVersions(ctx context.Context, repo *Repo, name, base string, de
 		}
 	}
 	if len(out) == 0 {
-		return nil, errNotFound
+		return nil, orNotFound(failed)
 	}
 	return out, nil
 }
@@ -198,7 +200,7 @@ func (a *App) pubPublish(r *http.Request, repo *Repo, u *User) error {
 			return errors.New("version " + ver + " of " + name + " already exists")
 		}
 		attrs, _ := json.Marshal(spec)
-		if _, err := a.storeTemp(repo.Name, p, tmp, sha, size, assetMeta{ContentType: "application/gzip", Component: name, Version: ver, Uploader: u.Username, Attrs: string(attrs)}); err != nil {
+		if _, err := a.storeTemp(repo.Name, p, tmp, sha, size, assetMeta{ContentType: "application/gzip", Component: name, Version: ver, Uploader: u.Username, Attrs: string(attrs), Guard: repo}); err != nil {
 			return err
 		}
 		a.audit(u, "pub.publish", repo.Name+"/"+name+"@"+ver)

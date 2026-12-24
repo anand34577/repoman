@@ -125,7 +125,7 @@ Start-Service -Name $ServiceName
 
 # Start-Process keeps the probe's error output away from PowerShell's error handling
 $healthy = $false
-foreach ($i in 1..20) {
+foreach ($i in 1..120) { # an upgrade may first rebuild indexes
   $probe = Start-Process -FilePath $exe -ArgumentList 'healthcheck', '--config', ('"{0}"' -f $envFile) -Wait -PassThru -WindowStyle Hidden
   if ($probe.ExitCode -eq 0) { $healthy = $true; break }
   Start-Sleep -Seconds 1

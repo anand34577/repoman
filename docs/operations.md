@@ -94,7 +94,7 @@ Do **not** copy `repoman.db` with `cp` while the server runs.
 3. Put the backup in place as the data directory; fix ownership (`chown -R repoman:repoman /var/lib/repoman`,
    or UID 10001 for the container).
 4. Start the service.
-5. Run **Scheduled tasks → Verify blob store** to confirm every artifact's content is present, and
+5. Run **Scheduled tasks → Verify blob store** to confirm every artifact's content is present and undamaged, and
    **Compact blob store** to drop leftovers.
 
 Test a restore before you need one: restore last night's backup to a scratch machine or container, start
@@ -105,8 +105,9 @@ RepoMan on another port, sign in, download an artifact.
 - **Database lost, blobs intact:** the artifact index, users and settings are gone; the blobs alone cannot be
   mapped back to names. Restore the database from backup. (Proxied content can simply be re-downloaded;
   hosted content cannot.)
-- **Some blobs lost, database intact:** *Verify blob store* lists affected artifacts. For proxy repositories,
-  delete those artifacts; they are fetched again on next request. For hosted ones, republish.
+- **Some blobs lost or damaged, database intact:** run *Verify blob store*. Damaged files in proxy repositories are
+  removed and fetched again on the next request. Damaged hosted files are listed: upload the same file again to repair
+  it, which works even where redeploy is off (other content is still refused).
 - **Signing key lost** (new database): APT/YUM clients reject the new signatures until they import the new
   public key.
 
@@ -237,9 +238,9 @@ A failing task records a `task.failed` event.
 |---|---|---|
 | Run cleanup policies | Hourly | Applies every repository's cleanup policy |
 | Purge expired data | Hourly | Deletes expired sessions and tokens, Docker uploads abandoned for 24 h, audit events past retention |
-| Compact blob store | Daily | Removes content files no artifact refers to (after crashes or partial restores) and stale temporary files |
-| Optimize database | Weekly | SQLite `VACUUM` and `ANALYZE`: reclaims space, keeps queries fast. Needs free disk space of about the database's size while it runs |
-| Verify blob store | Manual | Checks that the content file of every artifact exists; reports missing ones. Run after a restore or disk trouble |
+| Compact blob store | Daily | Removes content files no artifact refers to (after crashes or partial restores), stale temporary files, and damaged files set aside more than 30 days ago |
+| Optimize database | Weekly | SQLite `VACUUM` and `ANALYZE`: reclaims space, keeps queries fast. Also recounts the running totals. Needs free disk space of about the database's size while it runs |
+| Verify blob store | Manual | Reads every stored file and compares it with its SHA-256. Damaged files are renamed to `<sha256>.damaged`; cached ones are downloaded again when needed, uploaded ones are listed for you to upload again. Reads the whole store, so it can take hours on terabytes. Run after a restore or disk trouble |
 | Rebuild hosted indexes | Manual | Regenerates APT `Release`/`Packages`, YUM `repodata` and npm package documents. Run if a client reports a broken index |
 
 Schedules are intervals since the last run, not clock times; after a restart, overdue tasks run within a minute.

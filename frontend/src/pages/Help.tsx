@@ -1,9 +1,10 @@
 import { Accordion, Anchor, Badge, Card, Code, Group, Kbd, SimpleGrid, Stack, Table, Tabs, Text, ThemeIcon, Title } from '@mantine/core'
 import { IconApi, IconBook, IconHelp, IconKey, IconKeyboard, IconStack2 } from '@tabler/icons-react'
+import { useEffect } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useBaseUrl } from '../App'
 import { FORMATS, TYPES } from '../formats'
-import { PageHeader, TypeBadge } from '../util'
+import { MOD_KEY, PageHeader, TypeBadge } from '../util'
 
 const endpoints: [string, string, string][] = [
   ['GET', '/api/repositories', 'List repositories you can read (with size, status and your access level)'],
@@ -24,7 +25,9 @@ const endpoints: [string, string, string][] = [
   ['GET', '/api/storage', 'Storage per repository and growth (admin)'],
   ['DELETE', '/api/assets/{id}', 'Delete one artifact'],
   ['GET/POST', '/api/tokens', 'List or create your API tokens'],
-  ['GET/POST', '/api/users', 'Manage users (admin)'],
+  ['GET', '/api/repositories/{name}/package/versions?component=&q=', 'All versions of a package, paged'],
+  ['GET', '/api/repositories/{name}/package/files?component=&version=&q=', 'All files of a version with checksums, paged'],
+  ['GET/POST', '/api/users?q=&role=', 'Manage users (admin)'],
   ['GET/POST', '/api/webhooks', 'Manage webhooks (admin)'],
   ['GET/POST', '/api/notifiers', 'Manage notification channels (admin)'],
   ['POST', '/api/notifiers/{id}/test', 'Send a test notification (admin)'],
@@ -57,9 +60,12 @@ export default function Help() {
   const { '*': sub } = useParams()
   const navigate = useNavigate()
   const base = useBaseUrl()
+  // on a phone a linked tab can sit outside the scrolling tab bar
+  useEffect(() => { document.querySelector('.tabs-scroll [role=tab][data-active]')?.scrollIntoView({ block: 'nearest', inline: 'center' }) }, [sub])
+  const urlOf = (f: (typeof FORMATS)[number]) => (f.id === 'docker' ? `${new URL(base).host}/<repo>/<image>` : f.id === 'pypi' ? `${base}/repository/<repo>/simple/` : `${base}/repository/<repo>/`)
   return (
     <>
-      <PageHeader title="Guides & docs" description="Everything you need to set up and use RepoMan." />
+      <PageHeader title="Guides & docs" description="How repositories fit together, and how to connect every client." />
       <Tabs value={sub || 'concepts'} onChange={(t) => navigate(`/help/${t === 'concepts' ? '' : t}`)} keepMounted={false}>
         <Tabs.List mb="lg" className="tabs-scroll">
           <Tabs.Tab value="concepts" leftSection={<IconStack2 size={16} />}>Concepts</Tabs.Tab>
@@ -71,13 +77,13 @@ export default function Help() {
         </Tabs.List>
 
         <Tabs.Panel value="concepts">
-          <SimpleGrid cols={{ base: 1, md: 3 }} mb="lg">
+          <SimpleGrid cols={{ base: 1, md: 3 }} mb="md" maw={960}>
             {(Object.keys(TYPES) as (keyof typeof TYPES)[]).map((t) => (
               <Card key={t} padding="lg"><TypeBadge type={t} /><Text fw={600} mt="sm">{TYPES[t].summary}</Text><Text size="sm" c="dimmed" mt={4}>{TYPES[t].detail}</Text></Card>
             ))}
           </SimpleGrid>
-          <Card padding="lg" maw={900}>
-            <Title order={4} mb="xs">A typical setup</Title>
+          <Card padding="lg" maw={960}>
+            <Title order={2} size="h4" mb="xs">A typical setup</Title>
             <Text size="sm" mb="sm">For each format your teams use, create three repositories and point every tool at the group:</Text>
             <Code block>{`npm-hosted   (hosted)  ← CI publishes internal packages here
 npm-proxy    (proxy)   ← caches registry.npmjs.org
@@ -87,8 +93,20 @@ npm-public   (group)   = npm-hosted → npm-proxy   ← developers and CI instal
         </Tabs.Panel>
 
         <Tabs.Panel value="formats">
-          <Card padding={0}>
-            <Table.ScrollContainer minWidth={800}>
+          <Card padding={0} hiddenFrom="sm">
+            {FORMATS.map((f, i) => (
+              <Group key={f.id} wrap="nowrap" align="flex-start" gap="sm" p="md" style={{ borderTop: i ? '1px solid var(--rm-border)' : undefined }}>
+                <ThemeIcon variant="light" color={f.color} size={34}><f.icon size={19} /></ThemeIcon>
+                <Stack gap={6} style={{ minWidth: 0 }}>
+                  <div><Text size="sm" fw={600}>{f.label}</Text><Text size="xs" c="dimmed">{f.tagline}. Works with {f.clients}.</Text></div>
+                  <Group gap={4}>{f.types.map((t) => <TypeBadge key={t} type={t} />)}</Group>
+                  <Code style={{ overflowWrap: 'anywhere', width: 'fit-content' }}>{urlOf(f)}</Code>
+                </Stack>
+              </Group>
+            ))}
+          </Card>
+          <Card padding={0} visibleFrom="sm">
+            <Table.ScrollContainer minWidth={960}>
               <Table verticalSpacing="sm" horizontalSpacing="md">
                 <Table.Thead><Table.Tr><Table.Th>Format</Table.Th><Table.Th>Clients</Table.Th><Table.Th>Types</Table.Th><Table.Th>Client URL</Table.Th></Table.Tr></Table.Thead>
                 <Table.Tbody>
@@ -96,8 +114,8 @@ npm-public   (group)   = npm-hosted → npm-proxy   ← developers and CI instal
                     <Table.Tr key={f.id}>
                       <Table.Td><Group gap="sm" wrap="nowrap"><ThemeIcon variant="light" color={f.color}><f.icon size={18} /></ThemeIcon><div><Text size="sm" fw={600}>{f.label}</Text><Text size="xs" c="dimmed">{f.tagline}</Text></div></Group></Table.Td>
                       <Table.Td><Text size="sm">{f.clients}</Text></Table.Td>
-                      <Table.Td><Group gap={4}>{f.types.map((t) => <TypeBadge key={t} type={t} />)}</Group></Table.Td>
-                      <Table.Td><Code>{f.id === 'docker' ? `${new URL(base).host}/<repo>/<image>` : f.id === 'pypi' ? `${base}/repository/<repo>/simple/` : `${base}/repository/<repo>/`}</Code></Table.Td>
+                      <Table.Td><Group gap={4} wrap="nowrap">{f.types.map((t) => <TypeBadge key={t} type={t} />)}</Group></Table.Td>
+                      <Table.Td><Code>{urlOf(f)}</Code></Table.Td>
                     </Table.Tr>
                   ))}
                 </Table.Tbody>
@@ -108,41 +126,49 @@ npm-public   (group)   = npm-hosted → npm-proxy   ← developers and CI instal
         </Tabs.Panel>
 
         <Tabs.Panel value="auth">
-          <Stack maw={900}>
+          <Stack maw={960}>
             <Card padding="lg">
-              <Title order={4} mb="xs">API tokens (recommended)</Title>
-              <Text size="sm">Create tokens under <Anchor component={Link} to="/account?new=1">Account & tokens</Anchor>. Use them anywhere a password is expected — Maven <Code>settings.xml</Code>, <Code>docker login</Code>, pip URLs, <Code>.netrc</Code> — or as a bearer token. Each token has an access level: <b>read-only</b> for machines that only install, <b>read &amp; publish</b> for CI that releases, <b>full access</b> for automation that manages the server. Tokens can expire and be revoked individually without changing your password.</Text>
+              <Title order={2} size="h4" mb="xs">API tokens (recommended)</Title>
+              <Text size="sm">Create tokens under <Anchor component={Link} to="/account?new=1">Account & tokens</Anchor>. Use them anywhere a password is expected (Maven <Code>settings.xml</Code>, <Code>docker login</Code>, pip URLs, <Code>.netrc</Code>) or as a bearer token. Each token has an access level: <b>read-only</b> for machines that only install, <b>read &amp; publish</b> for CI that releases, <b>full access</b> for automation that manages the server. Tokens can expire and be revoked individually without changing your password.</Text>
               <Code block mt="sm">{`curl -u alice:rm_xxxxxxxx ${base}/api/repositories
 curl -H "Authorization: Bearer rm_xxxxxxxx" ${base}/api/v1/repositories`}</Code>
             </Card>
             <Card padding="lg">
-              <Title order={4} mb="xs">Roles and repository access</Title>
-              <Text size="sm"><Badge variant="light" color="gray">viewer</Badge> reads, <Badge variant="light" color="blue">developer</Badge> also publishes and deletes, <Badge variant="light" color="brand">admin</Badge> manages everything. Admins can override access per user on each repository's Access tab, and mark repositories private to hide them from anonymous users.</Text>
+              <Title order={2} size="h4" mb="xs">Roles and repository access</Title>
+              <Text size="sm"><b>Viewers</b> browse and download, <b>developers</b> also publish and delete, and <b>admins</b> manage everything. Admins can override access per user on each repository's Access tab, and mark repositories private so their own address requires signing in. A group serves everything its members hold to whoever can read the group, private members included.</Text>
             </Card>
           </Stack>
         </Tabs.Panel>
 
         <Tabs.Panel value="api">
-          <Card padding={0} maw={1000}>
+          <Card padding={0} maw={960} hiddenFrom="sm">
+            {endpoints.map(([m, p, d], i) => (
+              <Stack key={m + p} gap={4} px="md" py="sm" style={{ borderTop: i ? '1px solid var(--rm-border)' : undefined }}>
+                <Text size="xs" ff="monospace" style={{ overflowWrap: 'anywhere' }}><b>{m}</b> {p}</Text>
+                <Text size="sm" c="dimmed">{d}</Text>
+              </Stack>
+            ))}
+          </Card>
+          <Card padding={0} maw={960} visibleFrom="sm">
             <Table.ScrollContainer minWidth={700}>
-              <Table verticalSpacing="xs" horizontalSpacing="md" striped>
+              <Table verticalSpacing="xs" horizontalSpacing="md">
                 <Table.Thead><Table.Tr><Table.Th w={100}>Method</Table.Th><Table.Th>Path</Table.Th><Table.Th>Description</Table.Th></Table.Tr></Table.Thead>
                 <Table.Tbody>
                   {endpoints.map(([m, p, d]) => (
-                    <Table.Tr key={m + p}><Table.Td><Badge variant="light" radius="sm">{m}</Badge></Table.Td><Table.Td><Code>{p}</Code></Table.Td><Table.Td><Text size="sm">{d}</Text></Table.Td></Table.Tr>
+                    <Table.Tr key={m + p}><Table.Td><Text size="xs" ff="monospace" fw={600} style={{ whiteSpace: 'nowrap' }}>{m}</Text></Table.Td><Table.Td><Code>{p}</Code></Table.Td><Table.Td><Text size="sm">{d}</Text></Table.Td></Table.Tr>
                   ))}
                 </Table.Tbody>
               </Table>
             </Table.ScrollContainer>
           </Card>
-          <Text size="sm" c="dimmed" mt="sm" maw={1000}>All endpoints accept and return JSON and authenticate with a bearer token, basic auth (username + API token) or the browser session.
+          <Text size="sm" c="dimmed" mt="sm" maw={960}>All endpoints accept and return JSON and authenticate with a bearer token, basic auth (username + API token) or the browser session.
             For integrations, use the versioned prefix <Code>/api/v1/…</Code>: it names the same endpoints and stays stable across releases. Errors look like <Code>{'{"error": "message"}'}</Code> with a matching HTTP status.
             The complete reference with examples is in <Code>docs/api.md</Code>.</Text>
         </Tabs.Panel>
 
         <Tabs.Panel value="faq">
-          <Accordion variant="separated" maw={900}>
-            {faq.map(([q, a]) => <Accordion.Item key={q} value={q}><Accordion.Control>{q}</Accordion.Control><Accordion.Panel><Text size="sm">{a}</Text></Accordion.Panel></Accordion.Item>)}
+          <Accordion variant="contained" radius="lg" maw={960} bg="var(--rm-surface)" style={{ borderRadius: 12 }}>
+            {faq.map(([q, a]) => <Accordion.Item key={q} value={q}><Accordion.Control fz="sm" fw={500}>{q}</Accordion.Control><Accordion.Panel><Text size="sm">{a}</Text></Accordion.Panel></Accordion.Item>)}
           </Accordion>
         </Tabs.Panel>
 
@@ -150,8 +176,7 @@ curl -H "Authorization: Bearer rm_xxxxxxxx" ${base}/api/v1/repositories`}</Code>
           <Card padding="lg" maw={520}>
             <Table verticalSpacing="sm">
               <Table.Tbody>
-                <Table.Tr><Table.Td><Kbd>Ctrl</Kbd> + <Kbd>K</Kbd></Table.Td><Table.Td>Open the command palette: jump to any page, repository or action</Table.Td></Table.Tr>
-                <Table.Tr><Table.Td><Kbd>/</Kbd></Table.Td><Table.Td>Focus artifact search</Table.Td></Table.Tr>
+                <Table.Tr><Table.Td style={{ whiteSpace: 'nowrap', verticalAlign: 'top' }}><Kbd>{MOD_KEY}</Kbd> + <Kbd>K</Kbd> or <Kbd>/</Kbd></Table.Td><Table.Td>Open the command palette: jump to any page, repository, package or action, or search all artifacts</Table.Td></Table.Tr>
                 <Table.Tr><Table.Td><Kbd>Esc</Kbd></Table.Td><Table.Td>Close dialogs and drawers</Table.Td></Table.Tr>
               </Table.Tbody>
             </Table>

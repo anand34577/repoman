@@ -72,12 +72,15 @@ for Gotify plugins.
 
 ### Delivery, failures and edge cases
 
-- Messages are sent in the background, one at a time; a slow Gotify server never slows RepoMan down.
+- Messages are sent in the background, one at a time per channel, in order. A slow Gotify server delays neither
+  RepoMan nor other channels and webhooks.
 - A failed delivery is retried after 2 and after 10 seconds, then dropped. A rejected token (401/403) or a
-  wrong URL (404) is not retried, since retrying cannot help.
+  wrong URL (404) is not retried, since retrying cannot help. While a receiver keeps failing, waiting messages are tried
+  once each.
 - The channel list shows the outcome of the last delivery; hover over **Failed** for the reason. Use the
   paper-plane button to send a test at any time.
-- If Gotify is down for long and more than 256 messages queue up, further ones are dropped (and logged).
+- If a receiver is down for long and more than 500 messages wait for it, further ones are dropped (and logged). The
+  same limit applies to each webhook.
   Nothing is lost for good: the audit log has every event.
 - **An outage produces one message, not a flood:** `repository.degraded` is sent when an upstream starts
   failing and `repository.recovered` when it answers again, however many client requests failed in between.

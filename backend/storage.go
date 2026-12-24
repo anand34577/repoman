@@ -61,7 +61,8 @@ func (a *App) scanBlobs(remove bool) (files int, freed int64, err error) {
 		}
 		name := d.Name()
 		switch {
-		case strings.HasPrefix(name, "tmp-") && time.Since(info.ModTime()) > time.Hour:
+		case strings.HasPrefix(name, "tmp-") && time.Since(info.ModTime()) > time.Hour,
+			strings.HasSuffix(name, damagedExt) && time.Since(info.ModTime()) > 30*24*time.Hour:
 			if remove {
 				os.Remove(p)
 			}

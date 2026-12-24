@@ -1,35 +1,42 @@
-import { Anchor, Badge, Button, Card, Group, Loader, Select, SimpleGrid, Stack, Table, Tabs, Text, ThemeIcon, Title } from '@mantine/core'
-import { useDocumentTitle } from '@mantine/hooks'
-import { IconArrowLeft, IconBolt, IconDownload, IconExternalLink, IconLock, IconPackage, IconTrash } from '@tabler/icons-react'
+import { Anchor, Badge, Button, Card, Group, Select, Skeleton, Stack, Table, Tabs, Text, TextInput, ThemeIcon, Title } from '@mantine/core'
+import { useDebouncedValue, useDocumentTitle } from '@mantine/hooks'
+import { IconArrowLeft, IconBolt, IconDownload, IconExternalLink, IconLock, IconPackage, IconSearch, IconTrash } from '@tabler/icons-react'
 import { useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useBaseUrl } from '../App'
-import { api, useApi, type Dependent, type PackageView, type Repo } from '../api'
+import { api, useApi, type Dependent, type PackageFile, type PackageView, type Repo, type VersionInfo } from '../api'
 import { formatInfo } from '../formats'
 import { assetLink, downloadUrl, packageLink } from '../links'
 import { DayChart, HashRows, PROMOTABLE, PromoteModal, UsageTabs, verifyCommand } from '../usage'
-import { confirmAction, Copy, EmptyState, formatBytes, FormatBadge, notifyError, notifyOk, Pager, plural, usePaging, When } from '../util'
+import { confirmAction, Copy, EmptyState, formatBytes, FormatBadge, LoadError, notifyError, notifyOk, Pager, plural, StatStrip, usePaging, When } from '../util'
 
 /** One package (component) of a repository: description, usage, files with checksums, versions, dependencies and dependents. */
 export default function PackagePage() {
   const { name = '' } = useParams()
-  const [params] = useSearchParams()
+  const [params, setParams] = useSearchParams()
+  const tab = params.get('tab') ?? 'overview'
+  const setTab = (t: string | null) => setParams((p) => { if (t && t !== 'overview') p.set('tab', t); else p.delete('tab'); p.delete('page'); return p }, { replace: true })
   const component = params.get('component') ?? ''
   const version = params.get('version') ?? ''
   const navigate = useNavigate()
   const base = useBaseUrl()
   const repo = useApi<Repo>(`/repositories/${name}`)
   const pkg = useApi<PackageView>(`/repositories/${name}/package?component=${encodeURIComponent(component)}&version=${encodeURIComponent(version)}`)
-  const [tab, setTab] = useState<string | null>('overview')
   const [promoting, setPromoting] = useState(false)
   useDocumentTitle(`${component} ${pkg.data?.version ?? ''} · RepoMan`)
 
-  if (pkg.error || repo.error) return (
+  const failed = pkg.error ? pkg : repo
+  if (failed.error && failed.status !== 403 && failed.status !== 404) return <LoadError error={failed.error} retry={failed.reload} />
+  if (failed.error) return (
     <EmptyState icon={<IconLock />} title="Package not found" action={<Button component={Link} to={`/repositories/${name}/components`} variant="light">Back to components</Button>}>
       It doesn't exist in this repository, or you don't have access to it.
     </EmptyState>
   )
-  if (!pkg.data || !repo.data) return <Group justify="center" p="xl"><Loader aria-label="Loading package" /></Group>
+  if (!pkg.data || !repo.data) return (
+    <Stack gap="md" aria-busy="true">
+      <Skeleton h={14} w={160} /><Skeleton h={44} w="50%" /><Skeleton h={88} radius="lg" /><Skeleton h={280} radius="lg" />
+    </Stack>
+  )
   const p = pkg.data, r = repo.data
   const canWrite = r.access === 'write'
   const FIcon = formatInfo(r.format).icon
@@ -45,11 +52,11 @@ export default function PackagePage() {
   return (
     <>
       <Anchor component={Link} to={`/repositories/${name}/components`} size="sm" c="dimmed"><Group gap={4}><IconArrowLeft size={14} />{name} · components</Group></Anchor>
-      <Group justify="space-between" mt="xs" mb="md" align="flex-start" wrap="nowrap">
-        <Group align="flex-start" wrap="nowrap" style={{ minWidth: 0 }}>
-          <ThemeIcon size={48} radius="md" variant="light" color={formatInfo(r.format).color} style={{ flexShrink: 0 }}><FIcon size={28} /></ThemeIcon>
+      <Group justify="space-between" mt="xs" mb="md" align="flex-start">
+        <Group align="flex-start" wrap="nowrap" style={{ minWidth: 0, flex: '1 1 320px' }}>
+          <ThemeIcon size={44} radius="md" variant="light" color={formatInfo(r.format).color} style={{ flexShrink: 0 }}><FIcon size={26} /></ThemeIcon>
           <div style={{ minWidth: 0 }}>
-            <Title order={2} style={{ wordBreak: 'break-all' }}>{component}</Title>
+            <Title order={1} size="h2" style={{ overflowWrap: 'anywhere' }}>{component}</Title>
             <Group gap="xs" mt={4}>
               <FormatBadge format={r.format} />
               <Badge variant="light" radius="sm">{p.version || 'no version'}</Badge>
@@ -60,31 +67,31 @@ export default function PackagePage() {
           </div>
         </Group>
         <Group gap="xs" wrap="nowrap">
-          {p.versions.length > 1 && <Select size="sm" w={150} aria-label="Version" allowDeselect={false} searchable value={p.version} onChange={setVersion} data={p.versions.map((v) => v.version)} />}
+          {p.versions.length > 1 && <Select size="sm" w={150} aria-label="Version" allowDeselect={false} searchable value={p.version} onChange={setVersion} data={[...new Set([p.version, ...p.versions.map((v) => v.version)])]} nothingFoundMessage={p.versionCount > p.versions.length ? 'Older versions are on the Versions tab' : 'No such version'} />}
           {PROMOTABLE.includes(r.format) && p.version && <Button variant="light" leftSection={<IconBolt size={16} />} onClick={() => setPromoting(true)}>Promote</Button>}
           {canWrite && r.type !== 'group' && p.version && <Button variant="light" color="red" leftSection={<IconTrash size={16} />} onClick={del}>Delete</Button>}
         </Group>
       </Group>
 
-      <SimpleGrid cols={{ base: 2, sm: 4 }} mb="md" spacing="sm">
-        <Card padding="sm"><Text size="xs" c="dimmed">Versions</Text><Text fw={600}>{p.versions.length.toLocaleString()}</Text></Card>
-        <Card padding="sm"><Text size="xs" c="dimmed">Downloads (all versions)</Text><Text fw={600}>{p.downloadsTotal.toLocaleString()}</Text></Card>
-        <Card padding="sm"><Text size="xs" c="dimmed">Dependencies</Text><Text fw={600}>{info.dependencies.length.toLocaleString()}</Text></Card>
-        <Card padding="sm"><Text size="xs" c="dimmed">Used by</Text><Text fw={600}>{p.dependents.toLocaleString()} {p.dependents === 1 ? 'package' : 'packages'}</Text></Card>
-      </SimpleGrid>
+      <StatStrip stats={[
+        { label: 'Versions', value: p.versionCount.toLocaleString() },
+        { label: 'Total downloads', value: p.downloadsTotal.toLocaleString() },
+        { label: 'Dependencies', value: info.dependencies.length.toLocaleString() },
+        { label: 'Used by', value: plural(p.dependents, 'package') },
+      ]} />
 
       <Tabs value={tab} onChange={setTab} keepMounted={false}>
         <Tabs.List mb="md" className="tabs-scroll">
           <Tabs.Tab value="overview">Overview</Tabs.Tab>
-          <Tabs.Tab value="files">Files ({p.files.length})</Tabs.Tab>
-          <Tabs.Tab value="versions">Versions ({p.versions.length})</Tabs.Tab>
+          <Tabs.Tab value="files">Files ({p.fileCount.toLocaleString()})</Tabs.Tab>
+          <Tabs.Tab value="versions">Versions ({p.versionCount.toLocaleString()})</Tabs.Tab>
           <Tabs.Tab value="deps">Dependencies ({info.dependencies.length})</Tabs.Tab>
           <Tabs.Tab value="dependents">Used by ({p.dependents})</Tabs.Tab>
         </Tabs.List>
 
         <Tabs.Panel value="overview">
-          <SimpleGrid cols={{ base: 1, md: 3 }} spacing="md">
-            <Stack style={{ gridColumn: 'span 2' }} gap="md">
+          <div className="split">
+            <Stack gap="md">
               <Card padding="md"><UsageTabs repo={r} component={component} version={p.version} latest={p.latest} /></Card>
               {info.readme && <Card padding="md"><Text fw={600} size="sm" mb="xs">README</Text><Text size="sm" style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{info.readme}</Text></Card>}
             </Stack>
@@ -97,66 +104,21 @@ export default function PackagePage() {
                     <Table.Tr><Table.Th>Homepage</Table.Th><Table.Td style={{ wordBreak: 'break-all' }}>{info.url ? <Anchor href={info.url} target="_blank" rel="noreferrer noopener" size="sm">{info.url} <IconExternalLink size={12} /></Anchor> : '—'}</Table.Td></Table.Tr>
                     <Table.Tr><Table.Th>Source</Table.Th><Table.Td style={{ wordBreak: 'break-all' }}>{info.scm || '—'}</Table.Td></Table.Tr>
                     <Table.Tr><Table.Th>Developers</Table.Th><Table.Td>{info.developers?.join(', ') || '—'}</Table.Td></Table.Tr>
-                    <Table.Tr><Table.Th>Updated</Table.Th><Table.Td>{p.versions.find((v) => v.version === p.version) ? <When unix={p.versions.find((v) => v.version === p.version)!.updatedAt} /> : '—'}</Table.Td></Table.Tr>
+                    <Table.Tr><Table.Th>Updated</Table.Th><Table.Td><When unix={p.updatedAt} never="—" /></Table.Td></Table.Tr>
                   </Table.Tbody>
                 </Table>
               </Card>
               <Card padding="md"><Text fw={600} size="sm" mb="xs">Downloads, last 30 days</Text><DayChart days={p.downloadsDaily} /></Card>
             </Stack>
-          </SimpleGrid>
+          </div>
         </Tabs.Panel>
 
         <Tabs.Panel value="files">
-          <Stack>
-            {p.files.length === 0 && <EmptyState icon={<IconPackage />} title="No files for this version" />}
-            {p.files.map(({ asset, sums }) => {
-              const file = asset.path.split('/').pop() ?? asset.path
-              const url = base + downloadUrl(asset, r.format)
-              return (
-                <Card key={asset.id} padding="md">
-                  <Group justify="space-between" wrap="nowrap" align="flex-start" mb="xs">
-                    <div style={{ minWidth: 0 }}>
-                      <Anchor component={Link} to={assetLink(asset)} fw={600} size="sm" style={{ wordBreak: 'break-all' }}>{file}</Anchor>
-                      <Text size="xs" c="dimmed">{formatBytes(asset.size)} · {plural(asset.downloads, 'download')}{asset.repo !== name ? ` · from ${asset.repo}` : ''}</Text>
-                    </div>
-                    <Group gap="xs" wrap="nowrap">
-                      <Copy value={url} label="Copy download URL" />
-                      <Button component="a" href={downloadUrl(asset, r.format)} target="_blank" size="compact-sm" variant="light" leftSection={<IconDownload size={14} />}>Download</Button>
-                    </Group>
-                  </Group>
-                  <Stack gap={4}><HashRows sums={sums} /></Stack>
-                  <Group gap="xs" mt="xs"><Text size="xs" c="dimmed">Verify a download</Text><Copy value={verifyCommand(url, file, sums)} label="Copy verify commands" /></Group>
-                  {r.format === 'maven' && (
-                    <details style={{ marginTop: 8 }}>
-                      <summary style={{ cursor: 'pointer', fontSize: 'var(--mantine-font-size-xs)' }}>Depend on this file</summary>
-                      <div style={{ marginTop: 8 }}><UsageTabs repo={r} component={component} version={p.version} latest={p.latest} file={asset.path} /></div>
-                    </details>
-                  )}
-                </Card>
-              )
-            })}
-          </Stack>
+          <Files repo={r} pkg={p} />
         </Tabs.Panel>
 
         <Tabs.Panel value="versions">
-          <Card padding={0}>
-            <Table.ScrollContainer minWidth={560}>
-              <Table highlightOnHover verticalSpacing="xs" horizontalSpacing="md">
-                <Table.Thead><Table.Tr><Table.Th>Version</Table.Th><Table.Th ta="right">Files</Table.Th><Table.Th ta="right">Size</Table.Th><Table.Th ta="right">Downloads</Table.Th><Table.Th>Updated</Table.Th></Table.Tr></Table.Thead>
-                <Table.Tbody>
-                  {p.versions.map((v) => (
-                    <Table.Tr key={v.version}>
-                      <Table.Td><Anchor component={Link} to={packageLink(name, component, v.version)} onClick={() => setTab('overview')} ff="monospace" size="sm" fw={v.version === p.version ? 700 : 400}>{v.version}</Anchor> {v.version === p.latest && <Badge size="xs" color="teal" variant="light">latest</Badge>}</Table.Td>
-                      <Table.Td ta="right">{v.assets}</Table.Td>
-                      <Table.Td ta="right">{formatBytes(v.size)}</Table.Td>
-                      <Table.Td ta="right">{v.downloads.toLocaleString()}</Table.Td>
-                      <Table.Td><When unix={v.updatedAt} never="—" /></Table.Td>
-                    </Table.Tr>
-                  ))}
-                </Table.Tbody>
-              </Table>
-            </Table.ScrollContainer>
-          </Card>
+          <Versions repo={name} pkg={p} />
         </Tabs.Panel>
 
         <Tabs.Panel value="deps">
@@ -189,9 +151,87 @@ export default function PackagePage() {
   )
 }
 
+/** Every file of a version. A package can have thousands (container images, models), so they come a page at a time. */
+function Files({ repo: r, pkg: p }: { repo: Repo; pkg: PackageView }) {
+  const base = useBaseUrl()
+  const paging = usePaging(20)
+  const [q, setQ] = useState('')
+  const [dq] = useDebouncedValue(q.trim(), 250)
+  const { data, total, error, reload } = useApi<PackageFile[]>(`/repositories/${r.name}/package/files?component=${encodeURIComponent(p.component)}&version=${encodeURIComponent(p.version)}&q=${encodeURIComponent(dq)}&${paging.query}`)
+  if (error) return <LoadError error={error} retry={reload} />
+  if (p.fileCount === 0) return <EmptyState icon={<IconPackage />} title="No files for this version" />
+  return (
+    <Stack>
+      {p.fileCount > 10 && <TextInput size="xs" maw={320} placeholder="Filter files" aria-label="Filter files" leftSection={<IconSearch size={14} />} value={q} onChange={(e) => { setQ(e.currentTarget.value); paging.setPage(1, true) }} />}
+      {!data && Array.from({ length: Math.min(p.fileCount, 3) }, (_, i) => <Skeleton key={i} h={180} radius="lg" />)}
+      {data?.length === 0 && !total && <EmptyState icon={<IconSearch />} title="No files match">Try a different name.</EmptyState>}
+      {data?.map(({ asset, sums }) => {
+        const file = asset.path.split('/').pop() ?? asset.path
+        const url = base + downloadUrl(asset, r.format)
+          return (
+            <Card key={asset.id} padding="md">
+              <Group justify="space-between" wrap="nowrap" align="flex-start" mb="xs">
+                <div style={{ minWidth: 0 }}>
+                  <Anchor component={Link} to={assetLink(asset)} fw={600} size="sm" style={{ wordBreak: 'break-all' }}>{file}</Anchor>
+                  <Text size="xs" c="dimmed">{formatBytes(asset.size)} · {plural(asset.downloads, 'download')}{asset.repo !== r.name ? ` · from ${asset.repo}` : ''}</Text>
+                </div>
+                <Group gap="xs" wrap="nowrap">
+                  <Copy value={url} label="Copy download URL" />
+                  <Button component="a" href={downloadUrl(asset, r.format)} target="_blank" size="compact-sm" variant="light" leftSection={<IconDownload size={14} />}>Download</Button>
+                </Group>
+              </Group>
+              <Stack gap={4}><HashRows sums={sums} /></Stack>
+              <Group gap="xs" mt="xs"><Text size="xs" c="dimmed">Verify a download</Text><Copy value={verifyCommand(url, file, sums)} label="Copy verify commands" /></Group>
+              {r.format === 'maven' && (
+                <details style={{ marginTop: 8 }}>
+                  <summary style={{ cursor: 'pointer', fontSize: 'var(--mantine-font-size-xs)' }}>Depend on this file</summary>
+                  <div style={{ marginTop: 8 }}><UsageTabs repo={r} component={p.component} version={p.version} latest={p.latest} file={asset.path} /></div>
+                </details>
+              )}
+            </Card>
+          )
+      })}
+      {(total ?? 0) > 20 && <Card padding={0}><Pager paging={paging} total={total} noun="files" /></Card>}
+    </Stack>
+  )
+}
+
+function Versions({ repo, pkg: p }: { repo: string; pkg: PackageView }) {
+  const paging = usePaging(50)
+  const [q, setQ] = useState('')
+  const [dq] = useDebouncedValue(q.trim(), 250)
+  const { data, total, loading, error, reload } = useApi<VersionInfo[]>(`/repositories/${repo}/package/versions?component=${encodeURIComponent(p.component)}&q=${encodeURIComponent(dq)}&${paging.query}`)
+  if (error) return <LoadError error={error} retry={reload} />
+  return (
+    <Card padding={0}>
+      {p.versionCount > 10 && <Group p="md"><TextInput size="xs" w={240} placeholder="Filter versions" aria-label="Filter versions" leftSection={<IconSearch size={14} />} value={q} onChange={(e) => { setQ(e.currentTarget.value); paging.setPage(1, true) }} /></Group>}
+      <Table.ScrollContainer minWidth={560}>
+        <Table highlightOnHover verticalSpacing="xs" horizontalSpacing="md" style={{ opacity: loading && data ? 0.6 : 1 }}>
+          <Table.Thead><Table.Tr><Table.Th>Version</Table.Th><Table.Th ta="right">Files</Table.Th><Table.Th ta="right">Size</Table.Th><Table.Th ta="right">Downloads</Table.Th><Table.Th>Updated</Table.Th></Table.Tr></Table.Thead>
+          <Table.Tbody>
+            {!data && Array.from({ length: Math.min(p.versionCount, 5) }, (_, i) => <Table.Tr key={i}><Table.Td colSpan={5}><Skeleton h={20} /></Table.Td></Table.Tr>)}
+            {data?.map((v) => (
+              <Table.Tr key={v.version}>
+                <Table.Td><Anchor component={Link} to={packageLink(repo, p.component, v.version)} ff="monospace" size="sm" fw={v.version === p.version ? 700 : 400}>{v.version}</Anchor> {v.version === p.latest && <Badge size="xs" color="teal" variant="light">latest</Badge>}</Table.Td>
+                <Table.Td ta="right">{v.assets}</Table.Td>
+                <Table.Td ta="right">{formatBytes(v.size)}</Table.Td>
+                <Table.Td ta="right">{v.downloads.toLocaleString()}</Table.Td>
+                <Table.Td><When unix={v.updatedAt} never="—" /></Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      </Table.ScrollContainer>
+      {data?.length === 0 && !total && <EmptyState icon={<IconSearch />} title="No versions match">Try a different version number.</EmptyState>}
+      <Pager paging={paging} total={total} noun="versions" />
+    </Card>
+  )
+}
+
 function Dependents({ repo, component }: { repo: string; component: string }) {
   const paging = usePaging(50)
-  const { data, total, loading } = useApi<Dependent[]>(`/repositories/${repo}/dependents?component=${encodeURIComponent(component)}&${paging.query}`)
+  const { data, total, loading, error, reload } = useApi<Dependent[]>(`/repositories/${repo}/dependents?component=${encodeURIComponent(component)}&${paging.query}`)
+  if (error) return <LoadError error={error} retry={reload} />
   if (data?.length === 0 && !total) return (
     <EmptyState icon={<IconPackage />} title="Nothing here depends on this package">
       Dependents come from the pom, go.mod, conda or hosted npm metadata of packages stored in RepoMan. New uploads are indexed automatically; an administrator can re-run “Index package dependencies” under Scheduled tasks.

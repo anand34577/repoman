@@ -328,7 +328,8 @@ password before changing it, read the file again or run [`repoman reset-password
 
 ## Upgrading
 
-RepoMan upgrades its database automatically at start-up; there are no manual migration steps.
+RepoMan upgrades its database automatically at start-up; there are no manual migration steps. When a version adds
+indexes, the first start of a server with very many artifacts takes longer (about 15 seconds per million).
 
 | Installed as | Upgrade |
 |---|---|

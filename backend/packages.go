@@ -354,33 +354,56 @@ func (a *App) indexDepsAll() (string, error) {
 // ---------- checksums ----------
 
 type fileSums struct {
-	MD5    string `json:"md5,omitempty"`
-	SHA1   string `json:"sha1,omitempty"`
-	SHA256 string `json:"sha256"`
-	SHA512 string `json:"sha512,omitempty"`
-	Signed bool   `json:"signed"` // a detached <file>.asc signature is stored next to it
+	MD5     string `json:"md5,omitempty"`
+	SHA1    string `json:"sha1,omitempty"`
+	SHA256  string `json:"sha256"`
+	SHA512  string `json:"sha512,omitempty"`
+	Pending bool   `json:"pending,omitempty"` // the others are being computed in the background; ask again
+	Signed  bool   `json:"signed"`            // a detached <file>.asc signature is stored next to it
 }
 
-// sumsOf hashes a stored file once with every algorithm clients ask for. Very large files report only the
-// SHA-256 recorded when they were stored; hashing gigabytes on a page view is not worth it.
+// Checksums are computed when somebody first asks for them and then kept (table blob_sums). Files up to inlineSums
+// are hashed while the caller waits, larger ones in the background, one at a time.
+const inlineSums = 32 << 20
+
 func (a *App) sumsOf(x *Asset) fileSums {
 	s := fileSums{SHA256: x.Blob}
 	var n int
 	a.db.QueryRow(`SELECT COUNT(*) FROM assets WHERE repo=? AND path=?`, x.Repo, x.Path+".asc").Scan(&n)
 	s.Signed = n > 0 || strings.HasSuffix(x.Path, ".asc")
-	if x.Size > 64<<20 {
+	if a.db.QueryRow(`SELECT md5, sha1, sha512 FROM blob_sums WHERE sha=?`, x.Blob).Scan(&s.MD5, &s.SHA1, &s.SHA512) == nil {
 		return s
 	}
-	f, err := a.blobs.Open(x.Blob)
-	if err != nil {
+	if x.Size <= inlineSums {
+		s.MD5, s.SHA1, s.SHA512, _ = a.computeSums(x.Blob)
 		return s
+	}
+	s.Pending = a.blobs.Has(x.Blob, x.Size)
+	if _, busy := a.summing.LoadOrStore(x.Blob, true); !busy && s.Pending {
+		go contained("checksums", func() bool {
+			defer a.summing.Delete(x.Blob)
+			a.sumMu.Lock()
+			defer a.sumMu.Unlock()
+			_, _, _, err := a.computeSums(x.Blob)
+			return err == nil
+		})
+	}
+	return s
+}
+
+func (a *App) computeSums(sha string) (md5sum, sha1sum, sha512sum string, err error) {
+	f, err := a.blobs.Open(sha)
+	if err != nil {
+		return "", "", "", err
 	}
 	defer f.Close()
 	hs := []hash.Hash{md5.New(), sha1.New(), sha512.New()}
-	if _, err := io.Copy(io.MultiWriter(hs[0], hs[1], hs[2]), f); err == nil {
-		s.MD5, s.SHA1, s.SHA512 = hex.EncodeToString(hs[0].Sum(nil)), hex.EncodeToString(hs[1].Sum(nil)), hex.EncodeToString(hs[2].Sum(nil))
+	if _, err = io.Copy(io.MultiWriter(hs[0], hs[1], hs[2]), f); err != nil {
+		return "", "", "", err
 	}
-	return s
+	md5sum, sha1sum, sha512sum = hex.EncodeToString(hs[0].Sum(nil)), hex.EncodeToString(hs[1].Sum(nil)), hex.EncodeToString(hs[2].Sum(nil))
+	_, err = a.db.Exec(`INSERT OR REPLACE INTO blob_sums(sha, md5, sha1, sha512) VALUES(?,?,?,?)`, sha, md5sum, sha1sum, sha512sum)
+	return md5sum, sha1sum, sha512sum, err
 }
 
 func (a *App) checksumsAPI(w http.ResponseWriter, r *http.Request, u *User) (any, error) {
@@ -419,8 +442,11 @@ type packageView struct {
 	Component   string        `json:"component"`
 	Version     string        `json:"version"`
 	Latest      string        `json:"latest"`
-	Versions    []versionView `json:"versions"`
-	Files       []packageFile `json:"files"`
+	Versions    []versionView `json:"versions"` // the newest maxVersions
+	NVersions   int           `json:"versionCount"`
+	Files       []packageFile `json:"files"` // the first maxFiles, by path
+	NFiles      int           `json:"fileCount"`
+	UpdatedAt   int64         `json:"updatedAt"` // of this version
 	Info        pkgInfo       `json:"info"`
 	Dependents  int           `json:"dependents"`
 	Downloads   []dayCount    `json:"downloadsDaily"`
@@ -428,10 +454,6 @@ type packageView struct {
 }
 
 var companionExts = []string{".md5", ".sha1", ".sha256", ".sha512", ".asc"}
-
-func isCompanion(p string) bool {
-	return slices.ContainsFunc(companionExts, func(e string) bool { return strings.HasSuffix(p, e) })
-}
 
 // packageAPI describes one component (optionally one version of it): versions, files with checksums,
 // descriptive metadata and dependencies read from the package's own descriptor, how many packages depend on it,
@@ -453,10 +475,16 @@ func (a *App) packageAPI(w http.ResponseWriter, r *http.Request, u *User) (any, 
 		return nil, err
 	}
 	v := &packageView{Repo: repo.Name, Format: repo.Format, Component: comp, Versions: []versionView{}, Files: []packageFile{}, Info: pkgInfo{Deps: []pkgDep{}}}
+	ver404 := true
 	for rows.Next() {
 		var x versionView
 		rows.Scan(&x.Version, &x.Assets, &x.Size, &x.Downloads, &x.UpdatedAt)
-		v.Versions = append(v.Versions, x)
+		if v.NVersions++; v.NVersions <= maxVersions {
+			v.Versions = append(v.Versions, x)
+		}
+		if x.Version == ver || (ver == "" && v.NVersions == 1) {
+			v.UpdatedAt, ver404 = x.UpdatedAt, false
+		}
 		v.DownloadsTT += x.Downloads
 	}
 	rows.Close()
@@ -470,22 +498,24 @@ func (a *App) packageAPI(w http.ResponseWriter, r *http.Request, u *User) (any, 
 	if r.URL.Query().Get("brief") != "" { // just the version list: enough to offer "latest"
 		return v, nil
 	}
-	files, err := a.queryAssets(`WHERE `+strings.ReplaceAll(held, "repo", "a.repo")+` AND a.component=? AND a.version=? AND a.uploader!='system' ORDER BY a.path`, append(append([]any{}, hargs...), comp, ver)...)
+	pf := a.packageFiles(repo, comp, ver)
+	if ver404 && v.NVersions == 0 { // a package without versions: whatever files it has
+		pf = a.packageFiles(repo, comp, "*")
+	}
+	files, err := a.queryAssets(pf.where+pf.main+` ORDER BY a.path LIMIT ?`, append(append([]any{}, pf.args...), maxFiles)...)
 	if err != nil {
 		return nil, err
 	}
-	if len(v.Versions) == 0 && len(files) == 0 {
-		if files, err = a.queryAssets(`WHERE `+strings.ReplaceAll(held, "repo", "a.repo")+` AND a.component=? AND a.uploader!='system' ORDER BY a.path LIMIT 50`, append(append([]any{}, hargs...), comp)...); err != nil || len(files) == 0 {
-			return nil, errNotFound
-		}
+	if len(files) == 0 && v.NVersions == 0 {
+		return nil, errNotFound
 	}
-	files = dedupePaths(files, a.holders(repo))
 	for _, f := range files {
-		if !isCompanion(f.Path) {
-			v.Files = append(v.Files, packageFile{Asset: f, Sums: a.sumsOf(f)})
-		}
+		v.Files = append(v.Files, packageFile{Asset: f, Sums: a.sumsOf(f)})
 	}
-	v.Info = a.describe(repo, comp, ver, files)
+	if v.NFiles = len(files); v.NFiles == maxFiles {
+		a.db.QueryRow(`SELECT COUNT(*) FROM assets a `+pf.where+pf.main, pf.args...).Scan(&v.NFiles)
+	}
+	v.Info = a.describe(repo, comp, ver, pf)
 	var inReadable string
 	repos, all := a.readable(u)
 	inReadable, iargs := repoIn("repo", repos, all)
@@ -507,29 +537,101 @@ func (a *App) packageAPI(w http.ResponseWriter, r *http.Request, u *User) (any, 
 	return v, nil
 }
 
-// dedupePaths keeps one asset per path: the one from the earliest repository in order, which is the member a group serves.
-func dedupePaths(list []*Asset, order []string) []*Asset {
-	rank := map[string]int{}
-	for i, n := range order {
-		rank[n] = i
+// maxFiles bounds the files sent along with a package; /package/files pages through all of them.
+const maxFiles = 100
+
+// fileQuery selects the files of one version of a package, each path once (as the member a group serves it from).
+type fileQuery struct {
+	where, main string // main: without checksum and signature files, which belong to another file
+	args        []any
+}
+
+func (a *App) packageFiles(repo *Repo, comp, ver string) fileQuery {
+	held, args := a.repoIs(repo)
+	q := fileQuery{where: `WHERE ` + strings.ReplaceAll(held, "repo", "a.repo") + ` AND a.component=? AND a.uploader!='system'`}
+	args = append(append([]any{}, args...), comp)
+	if ver != "*" {
+		q.where, args = q.where+` AND a.version=?`, append(args, ver)
 	}
-	best := map[string]*Asset{}
-	for _, x := range list {
-		if cur, ok := best[x.Path]; !ok || rank[x.Repo] < rank[cur.Repo] {
-			best[x.Path] = x
-		}
+	once, oargs := servedBy(a.holders(repo))
+	q.where, q.args = q.where+once, append(args, oargs...)
+	for _, e := range companionExts {
+		q.main += ` AND a.path NOT LIKE '%` + e + `'`
 	}
-	out := make([]*Asset, 0, len(best))
-	for _, x := range list {
-		if best[x.Path] == x {
-			out = append(out, x)
-		}
+	return q
+}
+
+// packageFilesAPI pages through the files of one version; ?q= filters by path.
+func (a *App) packageFilesAPI(w http.ResponseWriter, r *http.Request, u *User) (any, error) {
+	repo, err := a.repoFor(r, u, false)
+	if err != nil {
+		return nil, err
 	}
-	return out
+	q := r.URL.Query()
+	if q.Get("component") == "" {
+		return nil, httpErr{400, "component is required"}
+	}
+	ver := q.Get("version")
+	if ver == "" {
+		ver = "*"
+	}
+	limit, offset := pageParams(r, 50)
+	limit = min(limit, 200) // each file is sent with its checksums
+	pf := a.packageFiles(repo, q.Get("component"), ver)
+	where := pf.where + pf.main
+	if s := q.Get("q"); s != "" {
+		where, pf.args = where+` AND a.path LIKE ? ESCAPE '\'`, append(pf.args, "%"+likeEscape(s)+"%")
+	}
+	list, err := a.queryAssets(where+` ORDER BY a.path LIMIT ? OFFSET ?`, append(append([]any{}, pf.args...), limit, offset)...)
+	if err != nil {
+		return nil, err
+	}
+	out := []packageFile{}
+	for _, f := range list {
+		out = append(out, packageFile{Asset: f, Sums: a.sumsOf(f)})
+	}
+	return out, a.setPageTotal(w, len(list), limit, offset, `FROM assets a `+where, pf.args...)
+}
+
+// packageVersionsAPI pages through a package's versions, newest first; ?q= filters by version.
+func (a *App) packageVersionsAPI(w http.ResponseWriter, r *http.Request, u *User) (any, error) {
+	repo, err := a.repoFor(r, u, false)
+	if err != nil {
+		return nil, err
+	}
+	q := r.URL.Query()
+	if q.Get("component") == "" {
+		return nil, httpErr{400, "component is required"}
+	}
+	limit, offset := pageParams(r, 50)
+	held, args := a.repoIs(repo)
+	where := `FROM assets WHERE ` + held + ` AND component=? AND uploader!='system' AND version!=''`
+	args = append(append([]any{}, args...), q.Get("component"))
+	if s := q.Get("q"); s != "" {
+		where, args = where+` AND version LIKE ? ESCAPE '\'`, append(args, "%"+likeEscape(s)+"%")
+	}
+	var total int
+	if err := a.db.QueryRow(`SELECT COUNT(DISTINCT version) `+where, args...).Scan(&total); err != nil {
+		return nil, err
+	}
+	setTotal(w, total)
+	rows, err := a.db.Query(`SELECT version, COUNT(*), SUM(size), SUM(downloads), MAX(updated_at) `+where+`
+		GROUP BY version ORDER BY MAX(created_at) DESC, version DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []versionView{}
+	for rows.Next() {
+		var v versionView
+		rows.Scan(&v.Version, &v.Assets, &v.Size, &v.Downloads, &v.UpdatedAt)
+		out = append(out, v)
+	}
+	return out, rows.Err()
 }
 
 // describe reads the package descriptor that belongs to the version's files.
-func (a *App) describe(repo *Repo, comp, ver string, files []*Asset) pkgInfo {
+func (a *App) describe(repo *Repo, comp, ver string, pf fileQuery) pkgInfo {
 	empty := pkgInfo{Deps: []pkgDep{}}
 	read := func(x *Asset) []byte {
 		if x.Size > maxMetaBytes {
@@ -538,13 +640,15 @@ func (a *App) describe(repo *Repo, comp, ver string, files []*Asset) pkgInfo {
 		b, _ := a.readAsset(x)
 		return b
 	}
+	first := func(suffix string) []*Asset {
+		list, _ := a.queryAssets(pf.where+` AND a.path LIKE ? ORDER BY a.path LIMIT 5`, append(append([]any{}, pf.args...), "%"+suffix)...)
+		return list
+	}
 	switch repo.Format {
 	case "maven":
-		for _, f := range files {
-			if strings.HasSuffix(f.Path, ".pom") {
-				if info, ok := parsePom(read(f)); ok {
-					return info
-				}
+		for _, f := range first(".pom") {
+			if info, ok := parsePom(read(f)); ok {
+				return info
 			}
 		}
 	case "npm":
@@ -556,14 +660,12 @@ func (a *App) describe(repo *Repo, comp, ver string, files []*Asset) pkgInfo {
 			}
 		}
 	case "go":
-		for _, f := range files {
-			if strings.HasSuffix(f.Path, ".mod") {
-				return parseGoMod(read(f))
-			}
+		for _, f := range first(".mod") {
+			return parseGoMod(read(f))
 		}
 	case "conda":
-		if len(files) > 0 {
-			return condaInfo(files[0].Attrs)
+		for _, f := range first("") {
+			return condaInfo(f.Attrs)
 		}
 	}
 	return empty
@@ -816,7 +918,7 @@ func (a *App) promoteAPI(w http.ResponseWriter, r *http.Request, u *User) (any, 
 	}
 	comps := map[string]bool{}
 	for _, x := range todo {
-		if _, err := a.linkAsset(dst.Name, x.Path, x, assetMeta{ContentType: x.ContentType, Component: x.Component, Version: x.Version, Uploader: u.Username, Attrs: string(x.Attrs)}); err != nil {
+		if _, err := a.linkAsset(dst.Name, x.Path, x, assetMeta{ContentType: x.ContentType, Component: x.Component, Version: x.Version, Uploader: u.Username, Attrs: string(x.Attrs), Guard: dst}); err != nil {
 			return nil, err
 		}
 		comps[x.Component] = true
@@ -831,15 +933,9 @@ func (a *App) promoteAPI(w http.ResponseWriter, r *http.Request, u *User) (any, 
 	if err := a.reindex(dst.Name); err != nil {
 		return nil, err
 	}
-	if req.Move { // removeAssets also rewrites the source's maven-metadata.xml
-		for i := 0; i < len(todo); i += 500 {
-			ids := []any{}
-			for _, x := range todo[i:min(i+500, len(todo))] {
-				ids = append(ids, x.ID)
-			}
-			if _, err := a.removeAssets(`id IN (`+placeholders(len(ids))+`)`, ids...); err != nil {
-				return nil, err
-			}
+	if req.Move { // also rewrites the source's maven-metadata.xml
+		if _, err := a.deleteListed(todo); err != nil {
+			return nil, err
 		}
 	}
 	verb := "promote"
@@ -924,10 +1020,18 @@ func (a *App) bulkDeleteAPI(w http.ResponseWriter, r *http.Request, u *User) (an
 	if len(req.IDs)+len(req.Prefixes)+len(req.Components) == 0 || len(req.IDs) > 5000 || len(req.Prefixes) > 200 || len(req.Components) > 500 {
 		return nil, httpErr{400, "choose something to delete (up to 5000 files, 200 folders or 500 packages at a time)"}
 	}
-	deleted := 0
+	for _, p := range req.Prefixes { // before anything is deleted
+		if p = strings.Trim(p, "/"); p == "" || !validPath(p) {
+			return nil, httpErr{400, "invalid folder: " + p}
+		}
+	}
+	var gone []*Asset
 	del := func(where string, args ...any) error {
-		list, err := a.removeAssets(`repo=? AND `+where, append([]any{repo.Name}, args...)...)
-		deleted += len(list)
+		list, err := a.deleteAssets(`repo=? AND `+where, append([]any{repo.Name}, args...)...)
+		gone = append(gone, list...)
+		if err != nil {
+			a.afterDelete(gone)
+		}
 		return err
 	}
 	for i := 0; i < len(req.IDs); i += 500 {
@@ -940,11 +1044,7 @@ func (a *App) bulkDeleteAPI(w http.ResponseWriter, r *http.Request, u *User) (an
 		}
 	}
 	for _, p := range req.Prefixes {
-		p = strings.Trim(p, "/")
-		if p == "" || !validPath(p) {
-			return nil, httpErr{400, "invalid folder: " + p}
-		}
-		clause, cargs := prefixWhere(p + "/")
+		clause, cargs := prefixWhere(strings.Trim(p, "/") + "/")
 		if err := del(`1=1`+clause, cargs...); err != nil {
 			return nil, err
 		}
@@ -955,6 +1055,9 @@ func (a *App) bulkDeleteAPI(w http.ResponseWriter, r *http.Request, u *User) (an
 			return nil, err
 		}
 	}
-	a.audit(u, "bulk.delete", repo.Name, deleted, "assets")
-	return map[string]int{"deleted": deleted}, nil
+	if err := a.afterDelete(gone); err != nil {
+		return nil, err
+	}
+	a.audit(u, "bulk.delete", repo.Name, len(gone), "assets")
+	return map[string]int{"deleted": len(gone)}, nil
 }

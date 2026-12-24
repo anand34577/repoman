@@ -47,9 +47,9 @@ type App struct {
 	started time.Time
 
 	// ponytail: one lock guards blob commit/GC; per-blob locks if write throughput ever matters
-	mu      sync.Mutex
-	npmMu   sync.Mutex // serializes npm packument read-modify-write
-	indexMu sync.Mutex // serializes apt/yum index rebuilds
+	mu       sync.Mutex
+	npmMu    sync.Mutex // serializes npm packument read-modify-write
+	rebuilds rebuilds   // apt/yum index rebuilds, one at a time per repository
 
 	authMu    sync.Mutex
 	authCache map[string]cachedAuth
@@ -77,8 +77,11 @@ type App struct {
 	upstreamRetry time.Duration
 	upstreamIdle  time.Duration // a download whose upstream sends nothing for this long is aborted
 
-	notifyQ     chan notifyJob // bounded queue of outgoing push notifications
-	quotaWarned sync.Map       // repo -> time.Time of the last "quota reached" event
+	outbox      outbox     // bounded queues of outgoing webhooks and push notifications, one per receiver
+	quotaWarned sync.Map   // repo -> time.Time of the last "quota reached" event
+	summing     sync.Map   // content whose checksums are being computed
+	sumMu       sync.Mutex // one large file is hashed at a time
+	dropping    sync.Map   // names of repositories whose files are being deleted (see startDrop)
 
 	requests [6]atomic.Int64 // HTTP responses by status class (index = code/100)
 
@@ -407,7 +410,6 @@ func newApp(dataDir string) (*App, error) {
 		upstreamIdle:  time.Minute,
 		live:          map[string]*liveDL{},
 		diskReserve:   256 << 20,
-		notifyQ:       make(chan notifyJob, 256),
 		dlPending:     map[int64]dlCount{},
 		searchIndex:   ensureSearchIndex(db),
 	}
@@ -415,7 +417,9 @@ func newApp(dataDir string) (*App, error) {
 	for _, st := range a.tasks { // a task interrupted by a crash or restart is not running anymore
 		st.Running = false
 	}
-	go a.notifyWorker()
+	if err := a.resumeDrops(); err != nil {
+		return nil, err
+	}
 	go a.downloadFlusher()
 	return a, nil
 }
@@ -460,6 +464,8 @@ func (a *App) routes() http.Handler {
 	handle("PUT /api/repositories/{name}/permissions", roleAdmin, a.putPermsAPI)
 
 	handle("GET /api/repositories/{name}/package", roleViewer, a.packageAPI)
+	handle("GET /api/repositories/{name}/package/files", roleViewer, a.packageFilesAPI)
+	handle("GET /api/repositories/{name}/package/versions", roleViewer, a.packageVersionsAPI)
 	handle("GET /api/repositories/{name}/dependents", roleViewer, a.dependentsAPI)
 	handle("GET /api/repositories/{name}/checksums", roleViewer, a.checksumsAPI)
 	handle("POST /api/repositories/{name}/promote", roleViewer, a.promoteAPI)
@@ -475,6 +481,7 @@ func (a *App) routes() http.Handler {
 	handle("GET /api/stats", roleViewer, a.statsAPI)
 
 	handle("GET /api/users", roleAdmin, a.listUsersAPI)
+	handle("GET /api/users/stats", roleAdmin, a.userStatsAPI)
 	handle("POST /api/users", roleAdmin, a.createUserAPI)
 	handle("PUT /api/users/{name}", roleAdmin, a.updateUserAPI)
 	handle("DELETE /api/users/{name}", roleAdmin, a.deleteUserAPI)

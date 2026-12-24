@@ -70,7 +70,8 @@ usually name the cause; see [Where to look](operations.md#where-to-look).
 | A new upstream version is not visible | Index data is cached for the *metadata cache time*. Use *Invalidate cache*, or lower the time |
 | A package deleted upstream is still served | Intended: cached artifacts are immutable. Delete it in RepoMan if you want it gone |
 | A file that exists upstream returns 404 for five minutes | "Not found" answers are remembered for 5 minutes. *Invalidate cache* clears them |
-| First download of a big file is slow to start | The proxy downloads the whole file before serving it the first time. Later downloads are immediate |
+| A group answers *502* for a package | No member has it, and the remote of a proxy member could not be asked. Check that proxy's status; the request works again when the remote does |
+| The first start after an upgrade takes a while | Large databases get new indexes once, about 15 seconds per million artifacts. The log says so |
 
 ## Publishing
 
@@ -174,7 +175,7 @@ the *raw* body.
 |---|---|
 | Disk full | See [Disk space](operations.md#disk-space) |
 | Deleting artifacts frees no space | The same content is still referenced by another repository (deduplication), or was just deleted and the file system has not caught up. Run *Compact blob store* |
-| *asset content missing from blob store* (500) | A content file is gone from disk. Run *Verify blob store* to list affected artifacts; restore from backup, or for proxies delete the artifact so it is fetched again |
+| *asset content missing from blob store* (500) | A content file is gone from disk. Run *Verify blob store*: cached files are then fetched again, and it lists uploaded files to restore from backup or upload again |
 | The database file is large after deleting a lot | Run *Optimize database* (weekly by default) |
 | `database or disk is full` | Free space on the data volume; nothing can be written until then |
 
