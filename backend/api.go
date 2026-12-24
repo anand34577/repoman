@@ -197,6 +197,23 @@ func (a *App) getRepoAPI(w http.ResponseWriter, r *http.Request, u *User) (any, 
 	return a.view(u, repo, stats), nil
 }
 
+// groupContains reports whether a group has the named repository among its members, however deeply nested.
+func (a *App) groupContains(g *Repo, name string, seen map[string]bool) bool {
+	if g.Type != "group" || seen[g.Name] {
+		return false
+	}
+	seen[g.Name] = true
+	for _, m := range g.Members {
+		if m == name {
+			return true
+		}
+		if mr, err := a.getRepo(m); err == nil && a.groupContains(mr, name, seen) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) validateRepo(r *Repo) error {
 	if !repoNameRe.MatchString(r.Name) {
 		return httpErr{400, "name must start with a letter or digit and contain only lowercase letters, digits, '.', '_' or '-'"}
@@ -240,6 +257,9 @@ func (a *App) validateRepo(r *Repo) error {
 			if err != nil || m == r.Name || mr.Format != r.Format {
 				return httpErr{400, "invalid group member: " + m}
 			}
+			if a.groupContains(mr, r.Name, map[string]bool{}) {
+				return httpErr{400, "group " + m + " already contains " + r.Name + ": groups can't contain each other"}
+			}
 		}
 	default:
 		return httpErr{400, "type must be hosted, proxy or group"}
@@ -257,6 +277,9 @@ func (a *App) createRepoAPI(w http.ResponseWriter, r *http.Request, u *User) (an
 	var repo Repo
 	if err := readJSON(r, &repo); err != nil {
 		return nil, err
+	}
+	if repo.Name == "new" { // the address of the web UI's form for a new repository
+		return nil, httpErr{400, "the name new is reserved"}
 	}
 	if _, err := a.getRepo(repo.Name); err == nil {
 		return nil, httpErr{409, "a repository named " + repo.Name + " already exists"}

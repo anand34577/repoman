@@ -245,7 +245,7 @@ func TestOfflineQuotaCleanup(t *testing.T) {
 	raw, _ := e.a.getRepo("raw-hosted")
 	raw.QuotaMB = 1
 	e.a.saveRepo(raw)
-	e.must("under quota", 201, "PUT", "/repository/raw-hosted/big.bin", bytes.NewReader(make([]byte, 1<<20+1)), admin)
+	e.must("under quota", 201, "PUT", "/repository/raw-hosted/big.bin", bytes.NewReader(make([]byte, 1<<20)), admin)
 	e.must("over quota", 507, "PUT", "/repository/raw-hosted/more.bin", strings.NewReader("x"), admin)
 	raw.Offline = true
 	e.a.saveRepo(raw)

@@ -69,7 +69,7 @@ func (a *App) condaHandler(w http.ResponseWriter, r *http.Request, repo *Repo, p
 // name) is ignored; an explicit "<subdir>/<file>" must match the metadata, so a mislabeled file can't
 // shadow another package.
 func (a *App) ingestConda(repo *Repo, body io.Reader, target string, u *User) (*Asset, error) {
-	tmp, sha, size, err := a.blobs.Write(body)
+	tmp, sha, size, err := a.receive(repo.Name, body)
 	if err != nil {
 		return nil, err
 	}

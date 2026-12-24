@@ -2,9 +2,12 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"log"
 	"net/http"
 	"path"
 	"strings"
@@ -23,6 +26,8 @@ func (a *App) npmHandler(w http.ResponseWriter, r *http.Request, repo *Repo, p s
 		writeJSON(w, 200, map[string]string{"username": u.Username})
 	case p == "-/ping":
 		writeJSON(w, 200, map[string]any{})
+	case p == npmAuditPath && r.Method == http.MethodPost:
+		a.npmAudit(w, r, repo)
 	case strings.HasPrefix(p, "-/"):
 		http.NotFound(w, r) // ponytail: no npm search / dist-tag API; the UI search covers browsing
 	case strings.Contains(p, "/-/") && read:
@@ -153,14 +158,19 @@ func (a *App) npmPublish(w http.ResponseWriter, r *http.Request, repo *Repo, nam
 		_, err = a.putAsset(repo.Name, name+"/-/"+path.Base(file), bytes.NewReader(data),
 			assetMeta{ContentType: "application/octet-stream", Component: name, Version: ver, Uploader: u.Username})
 		if err != nil {
-			writeJSON(w, 500, errBody(err.Error()))
+			code := 500
+			var he httpErr
+			if errors.As(err, &he) {
+				code = he.code
+			}
+			writeJSON(w, code, errBody(clientError(err)))
 			return
 		}
 	}
 	buf, _ := json.Marshal(doc)
 	if _, err := a.putAsset(repo.Name, metaPath, bytes.NewReader(buf),
-		assetMeta{ContentType: "application/json", Component: name, Uploader: u.Username}); err != nil {
-		writeJSON(w, 500, errBody(err.Error()))
+		assetMeta{ContentType: "application/json", Component: name, Uploader: u.Username, Derived: true}); err != nil {
+		writeJSON(w, 500, errBody(clientError(err)))
 		return
 	}
 	a.audit(u, "npm.publish", repo.Name+"/"+name, ver)
@@ -260,9 +270,76 @@ func (a *App) npmPrune(repo *Repo, name string) error {
 		}
 		buf, _ := json.Marshal(doc)
 		if _, err := a.putAsset(repo.Name, m.Path, bytes.NewReader(buf),
-			assetMeta{ContentType: "application/json", Component: name, Uploader: m.Uploader}); err != nil {
+			assetMeta{ContentType: "application/json", Component: name, Uploader: m.Uploader, Derived: true}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// npmAuditPath is where `npm audit` and `npm install` ask for known vulnerabilities.
+const npmAuditPath = "-/npm/v1/security/advisories/bulk"
+
+// npmAudit forwards an audit to the upstreams of a proxy or group and merges their answers. Packages stored in a hosted
+// member are left out: their names are nobody else's business, and a public package of the same name is a different one.
+func (a *App) npmAudit(w http.ResponseWriter, r *http.Request, repo *Repo) {
+	body := io.Reader(http.MaxBytesReader(w, r.Body, 16<<20))
+	if r.Header.Get("Content-Encoding") == "gzip" { // what npm sends
+		zr, err := gzip.NewReader(body)
+		if err != nil {
+			writeJSON(w, 400, errBody("invalid audit request"))
+			return
+		}
+		body = io.LimitReader(zr, 64<<20)
+	}
+	asked := map[string]json.RawMessage{} // package -> installed versions
+	if json.NewDecoder(body).Decode(&asked) != nil {
+		writeJSON(w, 400, errBody("invalid audit request"))
+		return
+	}
+	var proxies []*Repo
+	for _, name := range a.holders(repo) {
+		m, err := a.getRepo(name)
+		if err != nil {
+			continue
+		}
+		if m.Type == "proxy" {
+			proxies = append(proxies, m)
+			continue
+		}
+		for pkg := range asked {
+			if _, err := a.findAsset(m.Name, pkg+"/package.json"); err == nil {
+				delete(asked, pkg)
+			}
+		}
+	}
+	found := map[string][]json.RawMessage{}
+	if len(asked) > 0 {
+		req, _ := json.Marshal(asked)
+		answered := false
+		var failed error
+		for _, m := range proxies {
+			var part map[string][]json.RawMessage
+			data, err := a.postRemote(r.Context(), m, strings.TrimSuffix(m.RemoteURL, "/")+"/"+npmAuditPath, req, "application/json")
+			if err == nil {
+				err = json.Unmarshal(data, &part)
+			}
+			if err != nil {
+				failed = err
+				continue
+			}
+			answered = true
+			for pkg, list := range part {
+				if _, ok := found[pkg]; !ok {
+					found[pkg] = list
+				}
+			}
+		}
+		if failed != nil && !answered { // "no vulnerabilities" would be a lie
+			log.Printf("npm audit through %s: %v", repo.Name, failed)
+			writeJSON(w, http.StatusBadGateway, errBody("the upstream registry could not be asked for vulnerabilities: "+clientError(failed)))
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, found)
 }

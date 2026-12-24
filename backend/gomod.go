@@ -99,7 +99,7 @@ func (a *App) goHandler(w http.ResponseWriter, r *http.Request, repo *Repo, p st
 		info := strings.TrimSuffix(p, ext) + ".info"
 		if _, err := a.findAsset(repo.Name, info); err != nil {
 			b, _ := json.Marshal(map[string]string{"Version": ver, "Time": time.Now().UTC().Format(time.RFC3339)})
-			a.putAsset(repo.Name, info, bytes.NewReader(b), assetMeta{ContentType: "application/json", Component: comp, Version: ver, Uploader: u.Username})
+			a.putAsset(repo.Name, info, bytes.NewReader(b), assetMeta{ContentType: "application/json", Component: comp, Version: ver, Uploader: u.Username, Derived: true})
 		}
 		a.audit(u, "go.upload", repo.Name+"/"+p)
 		w.WriteHeader(http.StatusCreated)

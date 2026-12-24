@@ -3,6 +3,43 @@
 All notable changes to RepoMan. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+Git LFS works, and storage quotas hold.
+
+### Upgrade notes
+
+- Quotas are now exact: an upload that does not fit is refused, where one last upload of any size used to get through. A repository
+  that is over its quota already keeps its files.
+- `npm install` and `npm audit` through a proxy or group now ask the upstream registry about known vulnerabilities. npm sends the
+  names and versions of the installed packages for that; packages in the group's hosted repositories are left out.
+
+### Added
+
+- `npm audit` works through npm proxies and groups.
+
+### Fixed
+
+- Git LFS clients could not upload at all, nor download from repositories that need an account: they were told that no
+  credentials were needed and kept retrying.
+- A storage quota could be exceeded by a single large upload, or by several at the same time. This also covers Docker layers sent in
+  parts and promotions.
+- The APT and YUM repositories of a new installation had no index until the first upload, so `apt update` failed.
+- Groups can no longer contain each other in a loop.
+- New files need readable names: control characters and invalid UTF-8 are refused. Files stored earlier are still served.
+- Browser and twine uploads no longer pass through `/tmp`, which is held in memory in the hardened container setup.
+  They use the data directory, unless `TMPDIR` is set.
+- Search results and the *Generate token* button are readable on phones.
+- An address that does not exist shows "Page not found" instead of the dashboard, and pages for administrators say so.
+- The anonymous access setting no longer promises browsing, which has always needed an account.
+- Accessibility: page headings, keyboard scrolling of code samples, labels for action columns, and contrast.
+
+### Security
+
+- A line break in a requested address could forge lines in the access log.
+- Error messages to clients no longer contain the address of an upstream or paths on the server. Both are in the server log.
+- The user names *system* and *proxy* are reserved, as RepoMan's own files are exempt from quotas.
+
 ## [1.10.2]
 
 Repository deletion recovers from repeated errors.

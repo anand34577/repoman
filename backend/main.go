@@ -183,6 +183,23 @@ func cmdServe(args []string) error {
 	return serve(ctx, cfg)
 }
 
+// useDataDirForTemp puts temporary files (of browser and twine uploads) next to the data, where there
+// is room for them: /tmp is often held in memory, as in the hardened container setup. An explicit TMPDIR wins.
+func useDataDirForTemp(dataDir string) error {
+	if runtime.GOOS == "windows" || os.Getenv("TMPDIR") != "" {
+		return nil
+	}
+	dir, err := filepath.Abs(filepath.Join(dataDir, "tmp"))
+	if err != nil {
+		return err
+	}
+	os.RemoveAll(dir) // left over from a crash
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("directory for temporary files: %w", err)
+	}
+	return os.Setenv("TMPDIR", dir)
+}
+
 // serve runs the server until ctx is cancelled, then drains in-flight requests.
 func serve(ctx context.Context, cfg Config) error {
 	closeLog, err := setupLogging(cfg)
@@ -190,6 +207,9 @@ func serve(ctx context.Context, cfg Config) error {
 		return err
 	}
 	defer closeLog()
+	if err := useDataDirForTemp(cfg.DataDir); err != nil {
+		return err
+	}
 	a, err := newApp(cfg.DataDir)
 	if err != nil {
 		return fmt.Errorf("opening data directory %s: %w", cfg.DataDir, err)
@@ -200,6 +220,7 @@ func serve(ctx context.Context, cfg Config) error {
 	if err := a.bootstrap(cfg.AdminPassword); err != nil {
 		return err
 	}
+	a.ensureIndexes()
 	srv := &http.Server{
 		Handler:           a.routes(),
 		ReadHeaderTimeout: 15 * time.Second, // slow-header (slowloris) protection; bodies may be huge, so no read/write timeout
@@ -667,7 +688,7 @@ func (a *App) middleware(h http.Handler) http.Handler {
 			a.requests[c].Add(1)
 		}
 		if a.cfg.AccessLog {
-			log.Printf("%d %s %s %s %s", sw.status, r.Method, r.URL.Path, a.clientIP(r), time.Since(start).Round(time.Millisecond))
+			log.Printf("%d %s %s %s %s", sw.status, r.Method, r.URL.EscapedPath(), a.clientIP(r), time.Since(start).Round(time.Millisecond))
 		}
 	})
 }

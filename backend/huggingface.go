@@ -213,30 +213,7 @@ func (a *App) hfPost(ctx context.Context, repo *Repo, p string, body []byte, cty
 		if err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("User-Agent", "RepoMan/"+version)
-		req.Header.Set("Content-Type", ctype)
-		if repo.RemotePassword != "" {
-			req.Header.Set("Authorization", "Bearer "+repo.RemotePassword)
-		}
-		resp, err := a.client.Do(req)
-		if err != nil {
-			a.upstreamFailed(repo.Name, err)
-			return nil, err
-		}
-		defer resp.Body.Close()
-		switch resp.StatusCode {
-		case http.StatusOK:
-			return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-		case http.StatusNotFound, http.StatusGone:
-			return nil, errNotFound
-		}
-		err = upstreamStatus{u, resp.StatusCode, resp.Status}
-		a.upstreamFailed(repo.Name, err)
-		return nil, err
+		return a.postRemote(ctx, repo, u, body, ctype)
 	case "group":
 		if depth <= 5 {
 			var failed error

@@ -46,7 +46,8 @@ func (a *App) lfsHandler(w http.ResponseWriter, r *http.Request, repo *Repo, p s
 		}
 		objs := []map[string]any{}
 		for _, o := range req.Objects {
-			e := map[string]any{"oid": o.Oid, "size": o.Size, "authenticated": true}
+			// never "authenticated": true: it tells the client that the transfer needs no credentials, so it sends none
+			e := map[string]any{"oid": o.Oid, "size": o.Size}
 			if !lfsOidRe.MatchString(o.Oid) { // checked first: lfsPath needs a well-formed id
 				e["error"] = map[string]any{"code": 422, "message": "invalid object id"}
 				objs = append(objs, e)

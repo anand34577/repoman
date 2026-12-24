@@ -105,7 +105,7 @@ func (a *App) ingestRPM(repo *Repo, body io.Reader, target string, u *User) (*As
 
 // storeRPM is ingestRPM without the repodata rebuild, for callers that store several packages.
 func (a *App) storeRPM(repo *Repo, body io.Reader, target string, u *User) (*Asset, error) {
-	tmp, sha, size, err := a.blobs.Write(body)
+	tmp, sha, size, err := a.receive(repo.Name, body)
 	if err != nil {
 		return nil, err
 	}

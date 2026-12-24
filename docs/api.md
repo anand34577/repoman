@@ -60,7 +60,7 @@ Errors have a matching HTTP status and a JSON body with one field:
 | 500 | Server-side failure; details are in the server log |
 | 502 | A proxy repository could not reach its upstream |
 | 503 | The repository is offline |
-| 507 | The repository's storage quota is reached |
+| 507 | The upload does not fit in the repository's storage quota |
 
 ## Conventions
 

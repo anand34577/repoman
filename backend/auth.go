@@ -262,9 +262,17 @@ func deny(w http.ResponseWriter, u *User) {
 
 var usernameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._@-]{1,63}$`)
 
+// reservedName reports names that mark what RepoMan does itself: files stored under them are exempt from quotas.
+func reservedName(name string) bool {
+	return strings.EqualFold(name, "system") || strings.EqualFold(name, "proxy")
+}
+
 func (a *App) createUser(name, pass, email, role string) error {
 	if !usernameRe.MatchString(name) {
 		return httpErr{400, "invalid username"}
+	}
+	if reservedName(name) {
+		return httpErr{400, "the username " + name + " is reserved"}
 	}
 	if roleRank[role] == 0 {
 		return httpErr{400, "role must be viewer, developer or admin"}
@@ -592,7 +600,7 @@ func (a *App) api(role string, f apiFunc) http.HandlerFunc {
 		case err != nil:
 			// database and file-system errors can name paths and statements: they belong in the log
 			ref := randomHex(4)
-			log.Printf("api %s %s: %v (error %s)", r.Method, r.URL.Path, err, ref)
+			log.Printf("api %s %s: %v (error %s)", r.Method, r.URL.EscapedPath(), err, ref)
 			writeJSON(w, 500, errBody("Internal error. Details are in the server log; search it for "+ref+"."))
 		case res == written:
 		case res == nil:

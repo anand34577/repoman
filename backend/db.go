@@ -360,14 +360,81 @@ func (a *App) checkWritable(r *Repo) error {
 		return httpErr{503, "repository " + r.Name + " is offline"}
 	}
 	if r.QuotaMB > 0 && a.repoSize(r.Name) >= r.QuotaMB<<20 {
-		// one event per hour per repository, however many uploads bounce
-		if last, ok := a.quotaWarned.Load(r.Name); !ok || time.Since(last.(time.Time)) > time.Hour {
-			a.quotaWarned.Store(r.Name, time.Now())
-			a.audit(nil, "repository.quota", r.Name, fmt.Sprintf("uploads are refused: the %d MB storage quota is reached", r.QuotaMB))
-		}
-		return httpErr{507, fmt.Sprintf("repository %s has reached its %d MB storage quota", r.Name, r.QuotaMB)}
+		return a.quotaReached(r.Name, r.QuotaMB)
 	}
 	return nil
+}
+
+// quotaReached reports a refused upload: one event per hour per repository, however many uploads bounce.
+func (a *App) quotaReached(repo string, mb int64) error {
+	if last, ok := a.quotaWarned.Load(repo); !ok || time.Since(last.(time.Time)) > time.Hour {
+		a.quotaWarned.Store(repo, time.Now())
+		a.audit(nil, "repository.quota", repo, fmt.Sprintf("uploads are refused: the %d MB storage quota is reached", mb))
+	}
+	return httpErr{507, fmt.Sprintf("repository %s has reached its %d MB storage quota: there is no room for this upload", repo, mb)}
+}
+
+// quotaRoom returns how many bytes may still be added to a repository, and its quota in MB (0 = unlimited).
+func (a *App) quotaRoom(repo string) (room, mb int64) {
+	if a.db.QueryRow(`SELECT COALESCE(config->>'quotaMb', 0) FROM repositories WHERE name=?`, repo).Scan(&mb) != nil || mb <= 0 {
+		return 0, 0
+	}
+	return mb<<20 - a.repoSize(repo), mb
+}
+
+// quotaReader stops an upload as soon as it outgrows the room left, so that one that cannot be accepted does not fill the disk first.
+type quotaReader struct {
+	io.Reader
+	room int64
+	full func() error
+}
+
+func (q *quotaReader) Read(p []byte) (int, error) {
+	n, err := q.Reader.Read(p)
+	if q.room -= int64(n); q.room < 0 {
+		return n, q.full()
+	}
+	return n, err
+}
+
+// withinQuota limits an upload to the room left in a repository, of which used bytes are taken by the upload already
+// (or, if negative, will be freed by it).
+func (a *App) withinQuota(repo string, used int64, r io.Reader) io.Reader {
+	room, mb := a.quotaRoom(repo)
+	if mb == 0 {
+		return r
+	}
+	return &quotaReader{r, room - used, func() error { return a.quotaReached(repo, mb) }}
+}
+
+// receive stores the body of an upload to a repository as a temporary blob (see storeTemp).
+func (a *App) receive(repo string, r io.Reader) (tmp, sha string, size int64, err error) {
+	return a.blobs.Write(a.withinQuota(repo, 0, r))
+}
+
+// checkNew decides under the write lock whether an asset may be stored: its name, the redeploy rule and the quota.
+func (a *App) checkNew(repo, p, sha string, size int64, m assetMeta) error {
+	if m.Uploader != "proxy" && !printablePath(p) {
+		return errPathName
+	}
+	if m.Guard != nil { // decided under the lock: of several simultaneous uploads, one wins
+		if err := a.checkRedeployOf(m.Guard, p, sha); err != nil {
+			return err
+		}
+	}
+	if m.unmetered() {
+		return nil
+	}
+	if room, mb := a.quotaRoom(repo); mb > 0 && size > room+a.sizeOf(repo, p) {
+		return a.quotaReached(repo, mb)
+	}
+	return nil
+}
+
+// sizeOf is the size of a stored asset, 0 if there is none.
+func (a *App) sizeOf(repo, p string) (n int64) {
+	a.db.QueryRow(`SELECT size FROM assets WHERE repo=? AND path=?`, repo, p).Scan(&n)
+	return n
 }
 
 // ---------- assets ----------
@@ -448,9 +515,21 @@ type assetMeta struct {
 	Attrs                                     string // JSON
 	WantSHA                                   string // if set, content must hash to this
 	Guard                                     *Repo  // if set, the upload is refused when this repository's redeploy rule forbids it
+	Derived                                   bool   // follows from an upload that was accepted already: the quota must not leave it half done
+}
+
+// unmetered assets are written whatever the quota says: indexes, cached files, and what completes an accepted upload.
+func (m assetMeta) unmetered() bool {
+	return m.Derived || m.Uploader == "system" || m.Uploader == "proxy"
 }
 
 func (a *App) putAsset(repo, p string, r io.Reader, m assetMeta) (*Asset, error) {
+	if m.Uploader != "proxy" && !printablePath(p) {
+		return nil, errPathName
+	}
+	if !m.unmetered() {
+		r = a.withinQuota(repo, -a.sizeOf(repo, p), r)
+	}
 	tmp, sha, size, err := a.blobs.Write(r)
 	if err != nil {
 		return nil, err
@@ -466,11 +545,9 @@ func (a *App) storeTemp(repo, p, tmp, sha string, size int64, m assetMeta) (*Ass
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if m.Guard != nil { // decided under the lock: of several simultaneous uploads, one wins
-		if err := a.checkRedeployOf(m.Guard, p, sha); err != nil {
-			a.blobs.Discard(tmp)
-			return nil, err
-		}
+	if err := a.checkNew(repo, p, sha, size, m); err != nil {
+		a.blobs.Discard(tmp)
+		return nil, err
 	}
 	if err := a.blobs.Commit(tmp, sha, size); err != nil {
 		a.blobs.Discard(tmp)
@@ -486,10 +563,8 @@ func (a *App) linkAsset(repo, p string, src *Asset, m assetMeta) (*Asset, error)
 	if _, err := os.Stat(a.blobs.path(src.Blob)); err != nil { // src was deleted since the caller looked it up
 		return nil, errNotFound
 	}
-	if m.Guard != nil {
-		if err := a.checkRedeployOf(m.Guard, p, src.Blob); err != nil {
-			return nil, err
-		}
+	if err := a.checkNew(repo, p, src.Blob, src.Size, m); err != nil {
+		return nil, err
 	}
 	return a.upsertLocked(repo, p, src.Blob, src.Size, m)
 }

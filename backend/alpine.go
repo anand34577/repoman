@@ -66,7 +66,7 @@ func (a *App) alpineStore(repo *Repo, target string, body io.Reader, u *User) (*
 	if dir == "." || !validPath(target) {
 		return nil, httpErr{400, "upload into a folder, e.g. v3.20/main/x86_64/pkg.apk"}
 	}
-	tmp, sha, size, err := a.blobs.Write(body)
+	tmp, sha, size, err := a.receive(repo.Name, body)
 	if err != nil {
 		return nil, err
 	}
