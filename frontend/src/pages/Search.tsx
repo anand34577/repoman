@@ -1,11 +1,11 @@
-import { Anchor, Button, Card, Group, Loader, Popover, Select, Skeleton, Table, Text, TextInput } from '@mantine/core'
+import { Anchor, Box, Button, Card, Group, Loader, Popover, Select, Skeleton, Table, Text, TextInput } from '@mantine/core'
 import { useDebouncedValue } from '@mantine/hooks'
 import { IconBookmark, IconSearch, IconSearchOff, IconX } from '@tabler/icons-react'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, useApi, type Asset, type Repo, type SavedSearch } from '../api'
 import { FORMATS, FormatIcon } from '../formats'
-import { EmptyState, formatBytes, LoadError, MAX_COUNT, notifyError, notifyOk, PageHeader, Pager, usePaging, When } from '../util'
+import { EmptyState, formatBytes, LoadError, MAX_COUNT, notifyError, notifyOk, PageHeader, Pager, timeAgo, usePaging, When } from '../util'
 import { assetLink, packageLink } from '../links'
 
 const sorts = [
@@ -85,7 +85,24 @@ export default function Search() {
         </Text>
       )}
       <Card padding={0}>
-        <Table.ScrollContainer minWidth={760}>
+        <Box hiddenFrom="sm" aria-busy={loading} style={{ opacity: loading && data ? 0.6 : 1 }}>
+          {!data && loading && Array.from({ length: 5 }, (_, i) => <Skeleton key={i} h={48} mx="md" my="md" w="auto" />)}
+          {data?.map((a, i) => (
+            <Box key={a.id} data-testid="hit" px="md" py="sm" style={i ? { borderTop: '1px solid var(--rm-border)' } : undefined}>
+              <Group justify="space-between" wrap="nowrap" gap="sm" align="baseline">
+                <Anchor component={Link} to={a.component ? packageLink(a.repo, a.component, a.version) : assetLink(a)} size="sm" fw={500} style={{ overflowWrap: 'anywhere' }}>{a.component || a.path.split('/').pop()}</Anchor>
+                {a.version && <Text size="sm" maw="45%" style={{ overflowWrap: 'anywhere' }}>{a.version}</Text>}
+              </Group>
+              <Anchor component={Link} to={assetLink(a)} size="xs" ff="monospace" c="dimmed" display="block" my={4} style={{ overflowWrap: 'anywhere' }}>{a.path}</Anchor>
+              <Group gap={6}>
+                {formatOf[a.repo] && <FormatIcon format={formatOf[a.repo]} size={14} />}
+                <Anchor component={Link} to={`/repositories/${a.repo}`} size="xs" c="var(--mantine-color-text)" style={{ overflowWrap: 'anywhere' }}>{a.repo}</Anchor>
+                <Text size="xs" c="dimmed">· {formatBytes(a.size)} · {timeAgo(a.updatedAt)}</Text>
+              </Group>
+            </Box>
+          ))}
+        </Box>
+        <Table.ScrollContainer minWidth={760} visibleFrom="sm">
           <Table highlightOnHover verticalSpacing={10} horizontalSpacing="md" style={{ opacity: loading && data ? 0.6 : 1, transition: 'opacity 150ms' }} aria-busy={loading}>
             <Table.Thead>
               <Table.Tr><Table.Th>Component</Table.Th><Table.Th>Version</Table.Th><Table.Th>Path</Table.Th><Table.Th>Repository</Table.Th><Table.Th ta="right">Size</Table.Th><Table.Th>Updated</Table.Th></Table.Tr>

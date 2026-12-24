@@ -6,16 +6,16 @@ import { useDebouncedValue, useDisclosure, useHotkeys, useLocalStorage } from '@
 import { Spotlight, spotlight, type SpotlightActionGroupData } from '@mantine/spotlight'
 import {
   IconActivity, IconBell, IconBook, IconChartAreaLine, IconPackage, IconLogin2, IconBox, IconChevronDown, IconClockPlay, IconDatabase, IconKey, IconLayoutDashboard, IconLogout,
-  IconCheck, IconDeviceDesktop, IconLayoutSidebar, IconMoon, IconPlus, IconSearch, IconSettings, IconShieldLock, IconSpeakerphone, IconSun, IconUsers, IconWebhook,
+  IconCheck, IconDeviceDesktop, IconError404, IconLayoutSidebar, IconLock, IconMoon, IconPlus, IconSearch, IconSettings, IconShieldLock, IconSpeakerphone, IconSun, IconUsers, IconWebhook,
 } from '@tabler/icons-react'
 import { createContext, lazy, Suspense, useContext, useEffect, useState, type FormEvent } from 'react'
-import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { notifications } from '@mantine/notifications'
 import { api, clearApiCache, useApi, type Asset, type OidcPublic, type Repo, type Settings, type User } from './api'
 import { assetLink, packageLink } from './links'
 import { FormatIcon, FORMATS } from './formats'
 import Dashboard from './pages/Dashboard'
-import { ErrorBoundary, MOD_KEY, useValidation } from './util'
+import { EmptyState, ErrorBoundary, MOD_KEY, useValidation } from './util'
 
 const Account = lazy(() => import('./pages/Account'))
 const AuditLog = lazy(() => import('./pages/Audit'))
@@ -31,6 +31,8 @@ const Storage = lazy(() => import('./pages/Storage'))
 const Tasks = lazy(() => import('./pages/Tasks'))
 const Users = lazy(() => import('./pages/Users'))
 const Webhooks = lazy(() => import('./pages/Webhooks'))
+
+const ADMIN_PAGES = ['/repositories/new', '/users', '/notifications', '/webhooks', '/tasks', '/storage', '/audit', '/settings/*']
 
 interface AppCtx { user: User; logout: () => void; settings?: Settings; reloadSettings: () => void; reloadRepos: () => void }
 const AuthContext = createContext<AppCtx | null>(null)
@@ -273,7 +275,14 @@ function Shell({ user, logout }: { user: User; logout: () => void }) {
               <Route path="/audit" element={<AuditLog />} />
               <Route path="/settings/*" element={<SettingsPage />} />
             </>}
-            <Route path="*" element={<Navigate to="/" />} />
+            {!isAdmin && ADMIN_PAGES.map((p) => <Route key={p} path={p} element={
+              <EmptyState page icon={<IconLock />} title="Only administrators can open this page" action={<Button component={Link} to="/" variant="light">Go to the dashboard</Button>}>
+                Ask an administrator of this server if you need something changed.
+              </EmptyState>} />)}
+            <Route path="*" element={
+              <EmptyState page icon={<IconError404 />} title="Page not found" action={<Button component={Link} to="/" variant="light">Go to the dashboard</Button>}>
+                There is no page at this address. The link may be old or mistyped.
+              </EmptyState>} />
           </Routes>
           </div>
           </Suspense>
@@ -312,19 +321,19 @@ function Login({ onLogin }: { onLogin: (u: User) => void }) {
   }
 
   return (
-    <div className="login-bg">
+    <main className="login-bg">
       <Paper withBorder shadow="lg" w="100%" maw={900} radius="lg" style={{ overflow: 'hidden' }}>
         <SimpleGrid cols={{ base: 1, sm: 2 }} spacing={0}>
           <Stack p={40} gap="xl" className="login-side" visibleFrom="sm" justify="space-between">
             <Brand />
             <div>
-              <Title order={3}>One home for every artifact</Title>
+              <Text fw={600} fz="h3" lh={1.35}>One home for every artifact</Text>
               <Text size="sm" c="dimmed" mt={4}>Host, proxy and group repositories for all your package formats.</Text>
             </div>
             <Group gap="xs">
               {FORMATS.map((f) => (
                 <Tooltip key={f.id} label={`${f.label}: ${f.tagline}`} withArrow>
-                  <ThemeIcon variant="light" color={f.color} size={44} radius="md" tabIndex={0} aria-label={f.label}><f.icon size={24} /></ThemeIcon>
+                  <ThemeIcon variant="light" color={f.color} size={44} radius="md" tabIndex={0} role="img" aria-label={f.label}><f.icon size={24} /></ThemeIcon>
                 </Tooltip>
               ))}
             </Group>
@@ -335,7 +344,7 @@ function Login({ onLogin }: { onLogin: (u: User) => void }) {
             <Stack p={{ base: 'lg', xs: 40 }} justify="center" h="100%">
               <Group hiddenFrom="sm" mb="sm"><Brand /></Group>
               <div>
-                <Title order={2}>Welcome back</Title>
+                <Title order={1} size="h2">Welcome back</Title>
                 <Text c="dimmed" size="sm">Use your RepoMan account</Text>
               </div>
               {error && <Alert color="red" variant="light" py="xs" role="alert">{error}</Alert>}
@@ -358,7 +367,7 @@ function Login({ onLogin }: { onLogin: (u: User) => void }) {
           )}
         </SimpleGrid>
       </Paper>
-    </div>
+    </main>
   )
 }
 
@@ -385,7 +394,7 @@ function SsoChooser({ onLogin, onCancel }: { onLogin: (u: User) => void; onCance
     <form noValidate onSubmit={(e) => { e.preventDefault(); if (v.check()) complete({ action: 'link', username: username.trim(), password }) }}>
       <Stack p={{ base: 'lg', xs: 40 }} justify="center" h="100%">
         <div>
-          <Title order={2}>Almost there</Title>
+          <Title order={1} size="h2">Almost there</Title>
           <Text c="dimmed" size="sm">Signed in with SSO{data.email ? <> as <b>{data.email}</b></> : null}. Do you already have a RepoMan account?</Text>
         </div>
         {error && <Alert color="red" variant="light" py="xs" role="alert">{error}</Alert>}

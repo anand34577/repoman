@@ -62,7 +62,7 @@ function General() {
       </Section>
       <Section title="Anonymous access">
         <Switch label="Allow anonymous read access" checked={s.anonymousAccess}
-          description="Anyone who can reach the server can browse and download from repositories not marked private. Publishing always requires an account."
+          description="Anyone who can reach the server can download from repositories not marked private, for example with Maven, npm or curl. Browsing here and publishing always require an account."
           onChange={(e) => setS({ ...s, anonymousAccess: e.currentTarget.checked })} />
       </Section>
       <Section title="Announcement banner" description="Shown at the top of every page, for example before planned maintenance.">
@@ -236,7 +236,7 @@ function System() {
       <Card padding="lg">
         <Text fw={600} mb="xs">Monitoring</Text>
         <Text size="sm" c="dimmed" mb="sm">Prometheus metrics (per-repository artifacts, bytes, downloads and HTTP responses) are at /metrics. Authenticate with a user and API token:</Text>
-        <Code block>{`scrape_configs:
+        <Code block tabIndex={0}>{`scrape_configs:
   - job_name: repoman
     metrics_path: /metrics
     basic_auth:

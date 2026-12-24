@@ -100,7 +100,7 @@ export default function Storage() {
         </Table.ScrollContainer>
         <Pager paging={paging} total={data?.repos.length} noun="repositories" />
       </Card>
-      <Text size="xs" c="dimmed" mt="sm">Unused files are removed daily by the “Compact blob store” task. Groups store nothing themselves and are not listed. <Anchor component={Link} to="/tasks" size="xs">Scheduled tasks</Anchor></Text>
+      <Text size="xs" c="dimmed" mt="sm">Unused files are removed daily by the “Compact blob store” task. Groups store nothing themselves and are not listed. <Anchor component={Link} to="/tasks" size="xs" underline="always">Scheduled tasks</Anchor></Text>
     </>
   )
 }

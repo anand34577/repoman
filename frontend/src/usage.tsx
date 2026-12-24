@@ -60,7 +60,7 @@ export function UsageTabs({ repo, component, version, file, latest }: { repo: Re
         {cur.file ? <Text size="xs" c="dimmed" ff="monospace">{cur.file}</Text> : <span />}
         <Copy value={cur.code} />
       </Group>
-      <Code block className="snippet">{cur.code}</Code>
+      <Code block tabIndex={0} className="snippet">{cur.code}</Code>
       {!token && /<YOUR_API_TOKEN>|<USERNAME>/.test(cur.code) && (
         <Group gap="xs"><Text size="xs" c="dimmed">This snippet needs credentials.</Text>
           <Button size="compact-xs" variant="light" leftSection={<IconKey size={12} />} loading={busy} onClick={generate}>Fill in my API token</Button></Group>

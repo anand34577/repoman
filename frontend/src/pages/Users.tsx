@@ -1,4 +1,4 @@
-import {
+import { VisuallyHidden,
   ActionIcon, Avatar, Badge, Box, Button, Card, Group, Modal, PasswordInput, Radio, SegmentedControl, SimpleGrid, Skeleton, Stack, Switch, Table, Text, TextInput, Tooltip,
 } from '@mantine/core'
 import { useDebouncedValue } from '@mantine/hooks'
@@ -94,7 +94,7 @@ export default function Users() {
           <Box visibleFrom="sm">
             <Table.ScrollContainer minWidth={700}>
               <Table horizontalSpacing="md" highlightOnHover style={{ opacity: loading && data ? 0.6 : 1 }}>
-                <Table.Thead><Table.Tr><Table.Th>User</Table.Th><Table.Th>Role</Table.Th><Table.Th>Status</Table.Th><Table.Th>Last sign-in</Table.Th><Table.Th>Created</Table.Th><Table.Th w={90} /></Table.Tr></Table.Thead>
+                <Table.Thead><Table.Tr><Table.Th>User</Table.Th><Table.Th>Role</Table.Th><Table.Th>Status</Table.Th><Table.Th>Last sign-in</Table.Th><Table.Th>Created</Table.Th><Table.Th w={90}><VisuallyHidden>Actions</VisuallyHidden></Table.Th></Table.Tr></Table.Thead>
                 <Table.Tbody>
                   {!data && Array.from({ length: 4 }, (_, i) => <Table.Tr key={i}><Table.Td colSpan={6}><Skeleton h={36} /></Table.Td></Table.Tr>)}
                   {data?.map((u) => (

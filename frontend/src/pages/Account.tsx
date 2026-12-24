@@ -1,4 +1,4 @@
-import { ActionIcon, Alert, Badge, Box, Button, Card, Code, Group, Modal, PasswordInput, Radio, SegmentedControl, Skeleton, Stack, Table, Text, TextInput, Tooltip } from '@mantine/core'
+import { ActionIcon, Alert, Badge, Box, Button, Card, Code, Group, Modal, PasswordInput, Radio, SegmentedControl, Skeleton, Stack, Table, Text, TextInput, Tooltip, VisuallyHidden } from '@mantine/core'
 import { IconAlertTriangle, IconLink, IconLinkOff, IconPlus, IconSearch, IconTrash } from '@tabler/icons-react'
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
@@ -101,7 +101,7 @@ function Tokens() {
         <Box visibleFrom="lg">
           <Table.ScrollContainer minWidth={500}>
             <Table verticalSpacing="xs" horizontalSpacing="lg">
-              <Table.Thead><Table.Tr><Table.Th>Name</Table.Th><Table.Th>Access</Table.Th><Table.Th>Last used</Table.Th><Table.Th>Expires</Table.Th><Table.Th w={60} /></Table.Tr></Table.Thead>
+              <Table.Thead><Table.Tr><Table.Th>Name</Table.Th><Table.Th>Access</Table.Th><Table.Th>Last used</Table.Th><Table.Th>Expires</Table.Th><Table.Th w={60}><VisuallyHidden>Actions</VisuallyHidden></Table.Th></Table.Tr></Table.Thead>
               <Table.Tbody>
                 {shown?.map((t) => (
                   <Table.Tr key={t.id}>
@@ -128,7 +128,7 @@ function Tokens() {
             <Group wrap="nowrap" gap="xs"><Code style={{ wordBreak: 'break-all' }} flex={1}>{created}</Code><Copy value={created} label="Copy token" /></Group>
             <div>
               <Text size="sm" fw={500} mb={4}>Try it</Text>
-              <Code block>{`curl -H "Authorization: Bearer ${created}" ${base}/api/v1/repositories`}</Code>
+              <Code block tabIndex={0}>{`curl -H "Authorization: Bearer ${created}" ${base}/api/v1/repositories`}</Code>
               <Text size="xs" c="dimmed" mt={4}>In package clients, use <b>{user.username}</b> as the username and the token as the password. Each repository's Setup tab has ready-made snippets.</Text>
             </div>
             <Group justify="flex-end"><Button onClick={close}>Done</Button></Group>

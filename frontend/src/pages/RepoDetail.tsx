@@ -36,7 +36,7 @@ export default function RepoDetail() {
   // gone or hidden; any other failure (network, restart) keeps what is on screen and offers a retry
   const missing = repo.status === 403 || repo.status === 404
   if (missing) return (
-    <EmptyState icon={<IconLock />} title="Repository not found" action={<Button component={Link} to="/repositories" variant="light">Back to repositories</Button>}>
+    <EmptyState page icon={<IconLock />} title="Repository not found" action={<Button component={Link} to="/repositories" variant="light">Back to repositories</Button>}>
       It doesn't exist, or you don't have access to it.
     </EmptyState>
   )
@@ -621,8 +621,8 @@ function Setup({ repo, base }: { repo: Repo; base: string }) {
   return (
     <Stack maw={920}>
       <Card padding="md">
-        <Group justify="space-between" wrap="nowrap" gap="md">
-          <Group gap="sm" wrap="nowrap">
+        <Group justify="space-between" gap="md">
+          <Group gap="sm" wrap="nowrap" flex="1 1 240px">
             <ThemeIcon variant="light" size="lg"><IconKey size={18} /></ThemeIcon>
             <div>
               <Text fw={600} size="sm">{token ? 'Snippets are personalized with a new token' : 'Personalize these snippets'}</Text>
@@ -664,7 +664,7 @@ function Setup({ repo, base }: { repo: Repo; base: string }) {
             </Group>
             <Copy value={s.code} />
           </Group>
-          <Code block className="snippet">{s.code}</Code>
+          <Code block tabIndex={0} className="snippet">{s.code}</Code>
         </Card>
       ))}
     </Stack>
@@ -734,7 +734,7 @@ function AccessTab({ repo }: { repo: Repo }) {
           <Table.Tbody>
             {users.data?.map((u) => (
               <Table.Tr key={u.username}>
-                <Table.Td><Text size="sm" fw={500} span>{u.username}</Text>{u.disabled && <Badge size="xs" color="gray" ml="xs">disabled</Badge>}</Table.Td>
+                <Table.Td><Text size="sm" fw={500} span>{u.username}</Text>{u.disabled && <Badge size="xs" variant="light" color="gray" ml="xs">disabled</Badge>}</Table.Td>
                 <Table.Td><Text size="sm" c="dimmed">{roleDefault[u.role]}</Text></Table.Td>
                 <Table.Td>
                   {u.role === 'admin' ? <Text size="sm" c="dimmed">Always full access</Text> : (
