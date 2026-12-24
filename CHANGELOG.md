@@ -3,7 +3,7 @@
 All notable changes to RepoMan. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.10.3]
 
 Git LFS works, and storage quotas hold.
 
@@ -26,6 +26,7 @@ Git LFS works, and storage quotas hold.
   parts and promotions.
 - The APT and YUM repositories of a new installation had no index until the first upload, so `apt update` failed.
 - Groups can no longer contain each other in a loop.
+- A repository can no longer be named *new*: the web UI could not open it.
 - New files need readable names: control characters and invalid UTF-8 are refused. Files stored earlier are still served.
 - Browser and twine uploads no longer pass through `/tmp`, which is held in memory in the hardened container setup.
   They use the data directory, unless `TMPDIR` is set.
