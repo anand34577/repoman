@@ -147,7 +147,10 @@ func (a *App) dockerBlob(w http.ResponseWriter, r *http.Request, repo *Repo, ima
 		x.ContentType = "application/octet-stream"
 		a.serveAsset(w, r, x)
 	case http.MethodDelete:
-		a.deleteAssets("repo=? AND path=?", repo.Name, p)
+		if _, err := a.deleteAssets("repo=? AND path=?", repo.Name, p); err != nil {
+			dockerErr(w, 500, "UNKNOWN", err.Error())
+			return
+		}
 		w.WriteHeader(http.StatusAccepted)
 	default:
 		dockerErr(w, 405, "UNSUPPORTED", "method not allowed")
@@ -319,10 +322,15 @@ func (a *App) dockerManifest(w http.ResponseWriter, r *http.Request, repo *Repo,
 		w.WriteHeader(http.StatusCreated)
 	case http.MethodDelete:
 		var list []*Asset
+		var err error
 		if isDigest { // deleting by digest removes every tag pointing at it
-			list, _ = a.deleteAssets(`repo=? AND substr(path, 1, ?)=? AND blob=?`, repo.Name, len(prefix), prefix, strings.TrimPrefix(ref, "sha256:"))
+			list, err = a.deleteAssets(`repo=? AND substr(path, 1, ?)=? AND blob=?`, repo.Name, len(prefix), prefix, strings.TrimPrefix(ref, "sha256:"))
 		} else {
-			list, _ = a.deleteAssets(`repo=? AND path=?`, repo.Name, prefix+ref)
+			list, err = a.deleteAssets(`repo=? AND path=?`, repo.Name, prefix+ref)
+		}
+		if err != nil {
+			dockerErr(w, 500, "UNKNOWN", err.Error())
+			return
 		}
 		if len(list) == 0 {
 			dockerErr(w, 404, "MANIFEST_UNKNOWN", "manifest unknown")
