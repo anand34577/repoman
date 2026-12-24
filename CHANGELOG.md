@@ -3,6 +3,16 @@
 All notable changes to RepoMan. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.10.1]
+
+Repository deletion on a busy server.
+
+### Fixed
+
+- Deleting a repository could stop with "database is locked" when something else was saved at the same moment. Its files stayed
+  in search until the next start, although the deletion was reported as finished. Database transactions now wait their turn,
+  and a failed step is tried again. A deletion that 1.10.0 left unfinished completes when 1.10.1 starts.
+
 ## [1.10.0]
 
 A redesigned, calmer interface, and a server that stays fast with hundreds of thousands of artifacts.
