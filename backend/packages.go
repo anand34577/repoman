@@ -916,6 +916,14 @@ func (a *App) promoteAPI(w http.ResponseWriter, r *http.Request, u *User) (any, 
 			return nil, httpErr{409, "nothing was promoted: " + err.Error()}
 		}
 	}
+	if room, mb := a.quotaRoom(dst.Name); mb > 0 {
+		for _, x := range todo {
+			room -= x.Size - a.sizeOf(dst.Name, x.Path)
+		}
+		if room < 0 {
+			return nil, httpErr{507, "nothing was promoted: " + a.quotaReached(dst.Name, mb).Error()}
+		}
+	}
 	comps := map[string]bool{}
 	for _, x := range todo {
 		if _, err := a.linkAsset(dst.Name, x.Path, x, assetMeta{ContentType: x.ContentType, Component: x.Component, Version: x.Version, Uploader: u.Username, Attrs: string(x.Attrs), Guard: dst}); err != nil {

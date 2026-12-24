@@ -585,7 +585,7 @@ func (a *App) freeUsername(id oidcIdentity) string {
 	for i := 2; ; i++ {
 		var n int
 		a.db.QueryRow(`SELECT COUNT(*) FROM users WHERE username=?`, cand).Scan(&n)
-		if n == 0 && usernameRe.MatchString(cand) {
+		if n == 0 && usernameRe.MatchString(cand) && !reservedName(cand) {
 			return cand
 		}
 		cand = fmt.Sprintf("%s-%d", base, i)

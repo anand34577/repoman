@@ -1,4 +1,4 @@
-import { Anchor, Badge, Box, Button, Card, Group, SegmentedControl, Select, Skeleton, Stack, Table, Text, TextInput, ThemeIcon, Tooltip, UnstyledButton } from '@mantine/core'
+import { VisuallyHidden, Anchor, Badge, Box, Button, Card, Group, SegmentedControl, Select, Skeleton, Stack, Table, Text, TextInput, ThemeIcon, Tooltip, UnstyledButton } from '@mantine/core'
 import { IconArrowDown, IconArrowUp, IconDatabaseOff, IconLock, IconPlus, IconSearch } from '@tabler/icons-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router-dom'
@@ -143,7 +143,7 @@ export default function Repositories() {
             <Table.Thead>
               <Table.Tr>
                 <SortTh value="name" label="Name" /><Table.Th>Type</Table.Th><Table.Th>Status</Table.Th>
-                <SortTh value="artifacts" label="Artifacts" right /><SortTh value="size" label="Size" right /><SortTh value="downloads" label="Downloads" right /><Table.Th w={56} />
+                <SortTh value="artifacts" label="Artifacts" right /><SortTh value="size" label="Size" right /><SortTh value="downloads" label="Downloads" right /><Table.Th w={56}><VisuallyHidden>Actions</VisuallyHidden></Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>

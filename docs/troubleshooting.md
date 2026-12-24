@@ -102,7 +102,7 @@ usually name the cause; see [Where to look](operations.md#where-to-look).
 | `npm login` opens a browser and fails | Use `npm login --auth-type=legacy --registry=<url>`, or better, a token in `.npmrc` |
 | `E401` although `.npmrc` has a token | The `//host/path/:_authToken=` line must match the registry URL exactly (host, port, path, trailing slash), without the scheme |
 | Tarballs download from the wrong host | Set the Base URL |
-| `npm audit` fails with 404 | Not supported; set `audit=false` in `.npmrc` |
+| `npm audit` reports an endpoint error | The upstream is down or offers no audits. Yarn 1 and very old npm versions use an older interface that is not supported; set `audit=false` in `.npmrc` |
 | `E403 cannot publish over existing version` | See Publishing |
 | `npm ERR! code E404` for a scoped package through Apache httpd | Encoded slashes: see reverse proxy section |
 | pnpm/Yarn ignore the token | They read the same `.npmrc` keys; for Yarn Berry use `.yarnrc.yml` (`npmRegistryServer`, `npmAuthToken`, `npmAlwaysAuth: true`) |

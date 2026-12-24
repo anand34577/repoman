@@ -134,3 +134,44 @@ test('the storage page reports usage', async ({ page }) => {
   await page.getByRole('button', { name: 'Scan for unused files' }).click()
   await expect(page.getByText(/in \d+ files/)).toBeVisible()
 })
+
+test('unknown addresses and pages for administrators say so', async ({ page, browser, baseURL }) => {
+  await page.goto('/no-such-page')
+  await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible()
+  await api.post('/api/users', { data: { username: 'e2e-viewer', password: 'e2e-viewer-pw', role: 'viewer' } })
+  const viewer = await browser.newContext({ baseURL })
+  await viewer.request.post('/api/auth/login', { data: { username: 'e2e-viewer', password: 'e2e-viewer-pw' } })
+  const p = await viewer.newPage()
+  for (const path of ['/repositories/new', '/users', '/settings/security']) {
+    await p.goto(path)
+    await expect(p.getByRole('heading', { level: 1, name: 'Only administrators can open this page' })).toBeVisible()
+  }
+  await viewer.close()
+})
+
+test('search results and the token button fit on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 })
+  await page.goto('/search?q=acme')
+  const hit = page.getByTestId('hit').filter({ hasText: 'com/acme/lib/' }).first()
+  const path = hit.getByRole('link', { name: /com\/acme\/lib/ })
+  await expect(path).toBeVisible()
+  expect((await path.boundingBox())!.width).toBeGreaterThan(200)
+  await expect(page.getByRole('table')).toBeHidden()
+  await page.goto('/repositories/e2e-public/setup')
+  const label = page.getByRole('button', { name: 'Generate token' }).locator('.mantine-Button-label')
+  await expect(label).toBeVisible()
+  expect(await label.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBeTruthy()
+})
+
+test('leaving a half-filled repository form asks first, and a bad name is explained', async ({ page }) => {
+  await page.goto('/repositories/new')
+  await page.getByRole('button', { name: /^Raw/ }).click()
+  await page.getByRole('group', { name: 'Step 2: Type' }).getByRole('button').first().click()
+  await page.getByRole('textbox', { name: /^Name/ }).fill('My Repo!')
+  await page.getByRole('group', { name: 'Step 3: Configure' }).getByRole('button', { name: 'Review' }).click()
+  await expect(page.locator('[aria-invalid=true]').first()).toBeFocused()
+  await page.getByLabel('Main navigation').getByRole('link', { name: 'Search artifacts' }).click()
+  await expect(page.getByRole('dialog', { name: 'Leave without saving?' })).toBeVisible()
+  await page.getByRole('button', { name: 'Keep editing' }).click()
+  await expect(page.getByRole('textbox', { name: /^Name/ })).toHaveValue('my-repo!')
+})

@@ -199,7 +199,7 @@ func (a *App) cargoPublish(w http.ResponseWriter, r *http.Request, repo *Repo, u
 		bad(err.Error())
 		return
 	}
-	tmp, sha, size, err := a.blobs.Write(io.LimitReader(r.Body, int64(clen)))
+	tmp, sha, size, err := a.receive(repo.Name, io.LimitReader(r.Body, int64(clen)))
 	if err != nil {
 		resolveError(w, err)
 		return

@@ -1,19 +1,49 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"mime"
+	"net"
 	"net/http"
+	"net/url"
 	"path"
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
+
+// ensureIndexes creates the signed index of APT and YUM repositories that have none yet, such as the ones of a new
+// installation, so that clients can be set up before the first upload.
+func (a *App) ensureIndexes() {
+	repos, err := a.listRepos()
+	if err != nil {
+		log.Printf("checking repository indexes: %v", err)
+		return
+	}
+	for _, r := range repos {
+		index := "repodata/repomd.xml"
+		if r.Format == "apt" {
+			index = "dists/" + r.Distribution + "/Release"
+		}
+		if r.Type != "hosted" || (r.Format != "apt" && r.Format != "yum") {
+			continue
+		}
+		if _, err := a.findAsset(r.Name, index); errors.Is(err, errNotFound) {
+			if err := a.reindex(r.Name); err != nil {
+				log.Printf("creating the index of %s: %v", r.Name, err)
+			}
+		}
+	}
+}
 
 // resolve finds an asset in a repository: locally for hosted, fetching and caching
 // upstream for proxy, and trying members in order for group.
@@ -366,6 +396,47 @@ func (a *App) upstreamURL(ctx context.Context, repo *Repo, p string) (string, er
 
 var challengeParamRe = regexp.MustCompile(`(\w+)="([^"]*)"`)
 
+// authorize adds the credentials configured for a proxy's upstream.
+func (r *Repo) authorize(req *http.Request) {
+	switch {
+	case r.RemotePassword != "" && (r.Format == "huggingface" || r.RemoteUsername == ""):
+		req.Header.Set("Authorization", "Bearer "+r.RemotePassword) // an access token
+	case r.RemoteUsername != "":
+		req.SetBasicAuth(r.RemoteUsername, r.RemotePassword)
+	}
+}
+
+// postRemote sends a read-only query to an upstream that takes them as POST. Answers are not cached.
+func (a *App) postRemote(ctx context.Context, repo *Repo, u string, body []byte, ctype string) ([]byte, error) {
+	if wait := a.upstreamBackoff(repo.Name); wait > 0 {
+		return nil, httpErr{http.StatusBadGateway, "the upstream of " + repo.Name + " is unreachable"}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "RepoMan/"+version)
+	req.Header.Set("Content-Type", ctype)
+	repo.authorize(req)
+	resp, err := a.client.Do(req)
+	if err != nil {
+		if ctx.Err() == nil { // not when the client hung up
+			a.upstreamFailed(repo.Name, err)
+		}
+		return nil, err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	case http.StatusNotFound, http.StatusGone:
+		return nil, errNotFound
+	}
+	err = upstreamStatus{u, resp.StatusCode, resp.Status}
+	a.upstreamFailed(repo.Name, err)
+	return nil, err
+}
+
 // fetchRemote GETs an upstream URL with configured credentials, handling
 // registry bearer-token challenges (Docker Hub, GHCR, ...).
 func (a *App) fetchRemote(ctx context.Context, repo *Repo, u string, hdr http.Header) (*http.Response, error) {
@@ -380,12 +451,8 @@ func (a *App) fetchRemote(ctx context.Context, repo *Repo, u string, hdr http.He
 		}
 		if bearer != "" {
 			req.Header.Set("Authorization", "Bearer "+bearer)
-		} else if repo.Format == "huggingface" && repo.RemotePassword != "" {
-			req.Header.Set("Authorization", "Bearer "+repo.RemotePassword) // access token for gated and private repositories
-		} else if repo.RemoteUsername != "" {
-			req.SetBasicAuth(repo.RemoteUsername, repo.RemotePassword)
-		} else if repo.RemotePassword != "" {
-			req.Header.Set("Authorization", "Bearer "+repo.RemotePassword) // a token without a user name
+		} else {
+			repo.authorize(req)
 		}
 		return a.client.Do(req)
 	}
@@ -562,6 +629,14 @@ func validPath(p string) bool {
 	return p != "" && path.Clean(p) == p && !strings.HasPrefix(p, "/") && p != ".." && !strings.HasPrefix(p, "../")
 }
 
+var errPathName = httpErr{400, "file names must be valid UTF-8 without control characters"}
+
+// printablePath rejects names nobody could read or type. It is checked when something is stored, not on every request,
+// so files stored before this rule can still be downloaded and deleted.
+func printablePath(p string) bool {
+	return utf8.ValidString(p) && !strings.ContainsFunc(p, unicode.IsControl)
+}
+
 // checkRedeploy applies the repository's redeploy rule to an upload of path p. Handlers call it early, to refuse
 // before reading the body; assetMeta.Guard makes the decision that counts, under the write lock.
 func (a *App) checkRedeploy(repo *Repo, p string) error { return a.checkRedeployOf(repo, p, "") }
@@ -628,8 +703,27 @@ func resolveError(w http.ResponseWriter, err error) {
 	case errors.As(err, &he):
 		http.Error(w, he.msg, he.code)
 	default:
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		log.Printf("request failed: %v", err)
+		http.Error(w, clientError(err), http.StatusBadGateway)
 	}
+}
+
+// clientError is what a client may read about an error. Upstream addresses and paths on the server are for the
+// administrator, who finds them in the log and on the repository's page.
+func clientError(err error) string {
+	var st upstreamStatus
+	var ue *url.Error
+	var ne net.Error
+	var pe *fs.PathError
+	switch {
+	case errors.As(err, &st):
+		return "the upstream answered " + st.status
+	case errors.As(err, &ue), errors.As(err, &ne):
+		return "the upstream could not be reached"
+	case errors.As(err, &pe):
+		return "the server could not read or write its storage; see its log"
+	}
+	return err.Error()
 }
 
 // handleRepo serves /repository/{repo}/{path...} for all non-docker formats.
@@ -655,6 +749,9 @@ func (a *App) handleRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	if repo.Format == "huggingface" && r.Method == http.MethodPost && strings.HasPrefix(p, "api/") && strings.Contains(p, "/paths-info/") {
 		write = false // a read: the client posts the list of paths it wants information about
+	}
+	if repo.Format == "npm" && r.Method == http.MethodPost && p == npmAuditPath {
+		write = false // a read: the client posts the list of packages it wants to know about
 	}
 	if !a.can(u, repo, write) {
 		deny(w, u)

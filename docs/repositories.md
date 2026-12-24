@@ -202,10 +202,12 @@ Good to know:
   supported. A token in `.npmrc` is simpler and what CI should use. Note that `npm login` creates a
   never-expiring full-access token named "npm login"; revoke it under *Account* when no longer needed.
 - **Publishing a version twice** fails with *403* unless *Allow redeploy* is on.
-- **Not implemented**: `npm unpublish`, `npm deprecate`, `npm dist-tag`, `npm search`, `npm audit`.
+- **Not implemented**: `npm unpublish`, `npm deprecate`, `npm dist-tag`, `npm search`.
   Delete a version in the UI instead (the package metadata is updated automatically, and `latest` moves to
-  the newest remaining version). For `npm audit`, run it against npmjs directly from a machine that may, or
-  set `audit=false` in `.npmrc` to silence the failing request.
+  the newest remaining version).
+- **`npm audit`** is answered by the upstream registry of the proxy, or of the group's proxies. npm sends the names and
+  versions of all installed packages for it, also during `npm install`; packages in hosted members of the group are
+  left out. Set `audit=false` in `.npmrc` if nothing at all may be sent.
 - **Tarball links** in package metadata point at the server's Base URL. If installs try to download from a
   wrong host, set *Settings → Base URL* ([configuration](configuration.md#base-url)).
 - **Reverse proxies** must pass `%2f` in URLs through unchanged (scoped packages). nginx and Caddy do;
@@ -543,7 +545,7 @@ Clients: `huggingface_hub`, `transformers`, `huggingface-cli`. Set `HF_ENDPOINT`
 ## Git LFS
 
 Hosted only. Set `git config lfs.url https://repo.example.com/repository/lfs` (or commit it in `.lfsconfig`); git asks
-for your user name and token on the first push. Objects are stored by their SHA-256, so identical files are stored once.
+for your user name and token when they are needed. Objects are stored by their SHA-256, so identical files are stored once.
 File locking is not supported.
 
 ## Alpine

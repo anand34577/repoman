@@ -59,6 +59,7 @@ Changes take effect after a restart.
 | `RM_ACCESS_LOG` | — | `true` | `false` stops logging one line per HTTP request |
 | `RM_CONFIG` | `--config` | `repoman.env` | Path of the env file |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | — | — | Standard variables for reaching upstreams through a forward proxy |
+| `TMPDIR` | — | `<data dir>/tmp` | Temporary files of browser and twine uploads (Linux, macOS, containers). Needs room for the largest upload |
 | `SSL_CERT_FILE`, `SSL_CERT_DIR` | — | system | Certificate authorities used to verify upstreams (Linux, macOS, containers) |
 
 ## HTTPS

@@ -222,7 +222,7 @@ Be aware of what RepoMan does not do, so you can compensate:
   should not have that reach.
 - **Any authenticated user can read `/metrics`** (it exposes repository names and sizes, not contents).
 - **No rate limiting** beyond the sign-in lockout. Put a reverse proxy in front if you need request limits.
-- **Uploads are limited only by quota** (and npm publishes by a 1 GB cap); a developer can fill a repository
+- **Upload sizes are limited only by quota** (and npm publishes by a 1 GB cap); a developer can fill a repository
   without a quota. Set quotas.
 - **The audit log lives in the same database** as everything else; an administrator with file-system access
   can alter it. Forward events with a webhook to an external system if you need tamper-evident records.

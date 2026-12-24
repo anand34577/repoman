@@ -85,10 +85,10 @@ export default function Help() {
           <Card padding="lg" maw={960}>
             <Title order={2} size="h4" mb="xs">A typical setup</Title>
             <Text size="sm" mb="sm">For each format your teams use, create three repositories and point every tool at the group:</Text>
-            <Code block>{`npm-hosted   (hosted)  ← CI publishes internal packages here
+            <Code block tabIndex={0}>{`npm-hosted   (hosted)  ← CI publishes internal packages here
 npm-proxy    (proxy)   ← caches registry.npmjs.org
 npm-public   (group)   = npm-hosted → npm-proxy   ← developers and CI install from here`}</Code>
-            <Text size="sm" mt="sm">Artifacts are stored once even if several repositories contain the same file. Cleanup policies, quotas and per-repository access keep storage and permissions under control. <Anchor component={Link} to="/repositories/new">Create a repository →</Anchor></Text>
+            <Text size="sm" mt="sm">Artifacts are stored once even if several repositories contain the same file. Cleanup policies, quotas and per-repository access keep storage and permissions under control. <Anchor component={Link} to="/repositories/new" underline="always">Create a repository →</Anchor></Text>
           </Card>
         </Tabs.Panel>
 
@@ -129,8 +129,8 @@ npm-public   (group)   = npm-hosted → npm-proxy   ← developers and CI instal
           <Stack maw={960}>
             <Card padding="lg">
               <Title order={2} size="h4" mb="xs">API tokens (recommended)</Title>
-              <Text size="sm">Create tokens under <Anchor component={Link} to="/account?new=1">Account & tokens</Anchor>. Use them anywhere a password is expected (Maven <Code>settings.xml</Code>, <Code>docker login</Code>, pip URLs, <Code>.netrc</Code>) or as a bearer token. Each token has an access level: <b>read-only</b> for machines that only install, <b>read &amp; publish</b> for CI that releases, <b>full access</b> for automation that manages the server. Tokens can expire and be revoked individually without changing your password.</Text>
-              <Code block mt="sm">{`curl -u alice:rm_xxxxxxxx ${base}/api/repositories
+              <Text size="sm">Create tokens under <Anchor component={Link} to="/account?new=1" underline="always">Account & tokens</Anchor>. Use them anywhere a password is expected (Maven <Code>settings.xml</Code>, <Code>docker login</Code>, pip URLs, <Code>.netrc</Code>) or as a bearer token. Each token has an access level: <b>read-only</b> for machines that only install, <b>read &amp; publish</b> for CI that releases, <b>full access</b> for automation that manages the server. Tokens can expire and be revoked individually without changing your password.</Text>
+              <Code block tabIndex={0} mt="sm">{`curl -u alice:rm_xxxxxxxx ${base}/api/repositories
 curl -H "Authorization: Bearer rm_xxxxxxxx" ${base}/api/v1/repositories`}</Code>
             </Card>
             <Card padding="lg">

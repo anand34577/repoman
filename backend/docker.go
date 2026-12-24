@@ -126,7 +126,7 @@ func dockerMissing(w http.ResponseWriter, err error, code, msg string) {
 	if errors.As(err, &he) {
 		status = he.code
 	}
-	dockerErr(w, status, "UNAVAILABLE", err.Error())
+	dockerErr(w, status, "UNAVAILABLE", clientError(err))
 }
 
 func (a *App) dockerBlob(w http.ResponseWriter, r *http.Request, repo *Repo, image, digest string) {
@@ -148,7 +148,7 @@ func (a *App) dockerBlob(w http.ResponseWriter, r *http.Request, repo *Repo, ima
 		a.serveAsset(w, r, x)
 	case http.MethodDelete:
 		if _, err := a.deleteAssets("repo=? AND path=?", repo.Name, p); err != nil {
-			dockerErr(w, 500, "UNKNOWN", err.Error())
+			dockerErr(w, 500, "UNKNOWN", clientError(err))
 			return
 		}
 		w.WriteHeader(http.StatusAccepted)
@@ -167,12 +167,19 @@ func (a *App) dockerLinkBlob(repo *Repo, p string) (*Asset, error) {
 	if err != nil || len(list) == 0 {
 		return nil, errNotFound
 	}
-	return a.linkAsset(repo.Name, p, list[0], assetMeta{ContentType: "application/octet-stream", Component: image, Uploader: list[0].Uploader})
+	return a.linkAsset(repo.Name, p, list[0], assetMeta{ContentType: "application/octet-stream", Component: image, Uploader: list[0].Uploader, Derived: true})
 }
 
 func (a *App) dockerUpload(w http.ResponseWriter, r *http.Request, repo *Repo, name, image, id string, u *User) {
 	q := r.URL.Query()
 	location := func(id string) string { return "/v2/" + name + "/blobs/uploads/" + id }
+	uploadFailed := func(err error, code int, kind string) {
+		var he httpErr
+		if errors.As(err, &he) && he.code == http.StatusInsufficientStorage {
+			code, kind = he.code, "DENIED"
+		}
+		dockerErr(w, code, kind, clientError(err))
+	}
 	finish := func(digest string, body io.Reader) {
 		if !reDigest.MatchString(digest) {
 			dockerErr(w, 400, "DIGEST_INVALID", "the digest parameter must be sha256:<64 hex digits>")
@@ -182,7 +189,7 @@ func (a *App) dockerUpload(w http.ResponseWriter, r *http.Request, repo *Repo, n
 			ContentType: "application/octet-stream", Component: image, Uploader: u.Username,
 			WantSHA: strings.TrimPrefix(digest, "sha256:"),
 		}); err != nil {
-			dockerErr(w, 400, "DIGEST_INVALID", err.Error())
+			uploadFailed(err, 400, "DIGEST_INVALID")
 			return
 		}
 		w.Header().Set("Location", "/v2/"+name+"/blobs/"+digest)
@@ -201,6 +208,13 @@ func (a *App) dockerUpload(w http.ResponseWriter, r *http.Request, repo *Repo, n
 		w.WriteHeader(status)
 	}
 	file := filepath.Join(a.uploads, id)
+	chunk := func() io.Reader { // the parts of an upload together must fit the quota
+		var sofar int64
+		if st, err := os.Stat(file); err == nil {
+			sofar = st.Size()
+		}
+		return a.withinQuota(repo.Name, sofar, r.Body)
+	}
 
 	switch {
 	case r.Method == http.MethodPost && id == "":
@@ -218,26 +232,26 @@ func (a *App) dockerUpload(w http.ResponseWriter, r *http.Request, repo *Repo, n
 		}
 		id = randomHex(16)
 		if err := os.WriteFile(filepath.Join(a.uploads, id), nil, 0o644); err != nil {
-			dockerErr(w, 500, "UNKNOWN", err.Error())
+			dockerErr(w, 500, "UNKNOWN", clientError(err))
 			return
 		}
 		progress(id, http.StatusAccepted)
 	case id == "":
 		dockerErr(w, 404, "BLOB_UPLOAD_UNKNOWN", "upload unknown")
 	case r.Method == http.MethodPatch:
-		if err := appendFile(file, r.Body); err != nil {
-			dockerErr(w, 404, "BLOB_UPLOAD_UNKNOWN", err.Error())
+		if err := appendFile(file, chunk()); err != nil {
+			uploadFailed(err, 404, "BLOB_UPLOAD_UNKNOWN")
 			return
 		}
 		progress(id, http.StatusAccepted)
 	case r.Method == http.MethodPut:
-		if err := appendFile(file, r.Body); err != nil {
-			dockerErr(w, 404, "BLOB_UPLOAD_UNKNOWN", err.Error())
+		if err := appendFile(file, chunk()); err != nil {
+			uploadFailed(err, 404, "BLOB_UPLOAD_UNKNOWN")
 			return
 		}
 		f, err := os.Open(file)
 		if err != nil {
-			dockerErr(w, 404, "BLOB_UPLOAD_UNKNOWN", err.Error())
+			dockerErr(w, 404, "BLOB_UPLOAD_UNKNOWN", clientError(err))
 			return
 		}
 		finish(q.Get("digest"), f)
@@ -284,7 +298,7 @@ func (a *App) dockerManifest(w http.ResponseWriter, r *http.Request, repo *Repo,
 	case http.MethodPut:
 		data, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
 		if err != nil {
-			dockerErr(w, 400, "MANIFEST_INVALID", err.Error())
+			dockerErr(w, 400, "MANIFEST_INVALID", clientError(err))
 			return
 		}
 		sum := sha256.Sum256(data)
@@ -295,24 +309,29 @@ func (a *App) dockerManifest(w http.ResponseWriter, r *http.Request, repo *Repo,
 		}
 		if !isDigest {
 			if err := a.checkRedeploy(repo, prefix+ref); err != nil {
-				dockerErr(w, 400, "DENIED", err.Error())
+				dockerErr(w, 400, "DENIED", clientError(err))
 				return
 			}
 		}
 		meta := assetMeta{ContentType: r.Header.Get("Content-Type"), Component: image, Uploader: u.Username}
 		if _, err := a.putAsset(repo.Name, prefix+digest, bytes.NewReader(data), meta); err != nil {
-			dockerErr(w, 500, "UNKNOWN", err.Error())
+			var he httpErr
+			if errors.As(err, &he) {
+				dockerErr(w, he.code, "DENIED", he.msg)
+				return
+			}
+			dockerErr(w, 500, "UNKNOWN", clientError(err))
 			return
 		}
 		if !isDigest {
-			meta.Version, meta.Guard = ref, repo
+			meta.Version, meta.Guard, meta.Derived = ref, repo, true
 			if _, err := a.putAsset(repo.Name, prefix+ref, bytes.NewReader(data), meta); err != nil {
 				var he httpErr
 				if errors.As(err, &he) { // someone else pushed this tag a moment earlier
 					dockerErr(w, he.code, "DENIED", he.msg)
 					return
 				}
-				dockerErr(w, 500, "UNKNOWN", err.Error())
+				dockerErr(w, 500, "UNKNOWN", clientError(err))
 				return
 			}
 			a.audit(u, "docker.push", repo.Name+"/"+image+":"+ref)
@@ -329,7 +348,7 @@ func (a *App) dockerManifest(w http.ResponseWriter, r *http.Request, repo *Repo,
 			list, err = a.deleteAssets(`repo=? AND path=?`, repo.Name, prefix+ref)
 		}
 		if err != nil {
-			dockerErr(w, 500, "UNKNOWN", err.Error())
+			dockerErr(w, 500, "UNKNOWN", clientError(err))
 			return
 		}
 		if len(list) == 0 {
@@ -424,7 +443,7 @@ func (a *App) dockerCatalog(w http.ResponseWriter, r *http.Request, readable []s
 			WHERE repo IN (SELECT name FROM repositories WHERE format='docker') AND repo IN (`+placeholders(len(readable))+`)) i
 		WHERE EXISTS (SELECT 1 FROM assets b WHERE b.repo=i.repo AND b.path>=i.component||'/manifests/' AND b.path<i.component||'/manifests0') ORDER BY 1, 2`, anySlice(readable)...)
 	if err != nil {
-		dockerErr(w, 500, "UNKNOWN", err.Error())
+		dockerErr(w, 500, "UNKNOWN", clientError(err))
 		return
 	}
 	defer rows.Close()

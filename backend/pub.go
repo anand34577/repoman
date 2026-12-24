@@ -179,7 +179,7 @@ func (a *App) pubPublish(r *http.Request, repo *Repo, u *User) error {
 		if part.FormName() != "file" {
 			continue
 		}
-		tmp, sha, size, err := a.blobs.Write(part)
+		tmp, sha, size, err := a.receive(repo.Name, part)
 		if err != nil {
 			return err
 		}

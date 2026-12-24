@@ -266,11 +266,12 @@ export function useUnsavedGuard(dirty: boolean) {
   return () => { allow.current = true }
 }
 
-export function EmptyState({ icon, title, children, action }: { icon: ReactNode; title: string; children?: ReactNode; action?: ReactNode }) {
+/** "Nothing here", with what to do about it. page: it stands for the whole page, so its title is the page's heading. */
+export function EmptyState({ icon, title, children, action, page }: { icon: ReactNode; title: string; children?: ReactNode; action?: ReactNode; page?: boolean }) {
   return (
     <Stack align="center" gap="xs" py={48} px="md" ta="center">
       <ThemeIcon size={48} radius="lg" variant="light" color="gray">{icon}</ThemeIcon>
-      <Text fw={600} mt="xs">{title}</Text>
+      {page ? <Title order={1} size="h4" mt="xs">{title}</Title> : <Text fw={600} mt="xs">{title}</Text>}
       {children && <Text size="sm" c="dimmed" maw={460}>{children}</Text>}
       {action && <div style={{ marginTop: 8 }}>{action}</div>}
     </Stack>

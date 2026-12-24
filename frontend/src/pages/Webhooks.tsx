@@ -1,4 +1,4 @@
-import {
+import { VisuallyHidden,
   ActionIcon, Badge, Box, Button, Card, Code, Group, Modal, MultiSelect, PasswordInput, SimpleGrid, Skeleton, Stack, Switch, Table, Text, TextInput, Tooltip,
 } from '@mantine/core'
 import { IconPencil, IconPlus, IconRefresh, IconSend, IconTrash, IconWebhook } from '@tabler/icons-react'
@@ -78,7 +78,7 @@ export default function Webhooks() {
           <Box visibleFrom="sm">
             <Table.ScrollContainer minWidth={800}>
               <Table horizontalSpacing="md">
-                <Table.Thead><Table.Tr><Table.Th>Name</Table.Th><Table.Th>Events</Table.Th><Table.Th>Repositories</Table.Th><Table.Th>Last delivery</Table.Th><Table.Th w={120} /></Table.Tr></Table.Thead>
+                <Table.Thead><Table.Tr><Table.Th>Name</Table.Th><Table.Th>Events</Table.Th><Table.Th>Repositories</Table.Th><Table.Th>Last delivery</Table.Th><Table.Th w={120}><VisuallyHidden>Actions</VisuallyHidden></Table.Th></Table.Tr></Table.Thead>
                 <Table.Tbody>
                   {data.map((h) => (
                     <Table.Tr key={h.id}>
@@ -96,9 +96,9 @@ export default function Webhooks() {
         </>)}
       </Card>}
       <SimpleGrid cols={{ base: 1, md: 2 }}>
-        <Card padding="md"><Text fw={600} size="sm" mb="xs">Example payload</Text><Code block>{payloadExample}</Code>
+        <Card padding="md"><Text fw={600} size="sm" mb="xs">Example payload</Text><Code block tabIndex={0}>{payloadExample}</Code>
           <Text size="xs" c="dimmed" mt="xs">Headers: X-RepoMan-Event, X-RepoMan-Signature. Failed deliveries are retried twice.</Text></Card>
-        <Card padding="md"><Text fw={600} size="sm" mb="xs">Verifying the signature</Text><Code block>{verifyExample}</Code></Card>
+        <Card padding="md"><Text fw={600} size="sm" mb="xs">Verifying the signature</Text><Code block tabIndex={0}>{verifyExample}</Code></Card>
       </SimpleGrid>
       <Modal opened={!!editing} onClose={() => setEditing(null)} closeOnClickOutside={false} size="lg" title={<Text fw={600}>{editing === 'new' ? 'Add webhook' : 'Edit webhook'}</Text>}>
         {editing && <WebhookForm hook={editing === 'new' ? undefined : editing} onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); reload() }} />}

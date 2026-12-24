@@ -1,4 +1,4 @@
-import {
+import { VisuallyHidden,
   ActionIcon, Alert, Badge, Box, Button, Card, Code, Group, List, Modal, MultiSelect, PasswordInput, Radio, SimpleGrid, Skeleton, Slider, Stack, Switch, Table, Text, TextInput,
   Tooltip,
 } from '@mantine/core'
@@ -93,7 +93,7 @@ export default function Notifications() {
           <Box visibleFrom="sm">
             <Table.ScrollContainer minWidth={820}>
               <Table horizontalSpacing="md">
-                <Table.Thead><Table.Tr><Table.Th>Channel</Table.Th><Table.Th>Sends</Table.Th><Table.Th>Repositories</Table.Th><Table.Th>Last delivery</Table.Th><Table.Th>Active</Table.Th><Table.Th w={120} /></Table.Tr></Table.Thead>
+                <Table.Thead><Table.Tr><Table.Th>Channel</Table.Th><Table.Th>Sends</Table.Th><Table.Th>Repositories</Table.Th><Table.Th>Last delivery</Table.Th><Table.Th>Active</Table.Th><Table.Th w={120}><VisuallyHidden>Actions</VisuallyHidden></Table.Th></Table.Tr></Table.Thead>
                 <Table.Tbody>
                   {data.map((n) => (
                     <Table.Tr key={n.id}>
@@ -127,7 +127,7 @@ export default function Notifications() {
         </Card>
         <Card padding="lg">
           <Text fw={600} mb="xs">What a message looks like</Text>
-          <Code block>{exampleMessage}</Code>
+          <Code block tabIndex={0}>{exampleMessage}</Code>
           <Text size="xs" c="dimmed" mt="xs">Title, what it is about, and who did it. With a base URL set under Settings, tapping the notification opens the repository.</Text>
         </Card>
       </SimpleGrid>

@@ -89,7 +89,7 @@ func (a *App) ingestDeb(repo *Repo, body io.Reader, u *User) (*Asset, error) {
 
 // storeDeb is ingestDeb without the index rebuild, for callers that store several packages.
 func (a *App) storeDeb(repo *Repo, body io.Reader, u *User) (*Asset, error) {
-	tmp, sha, size, err := a.blobs.Write(body)
+	tmp, sha, size, err := a.receive(repo.Name, body)
 	if err != nil {
 		return nil, err
 	}
