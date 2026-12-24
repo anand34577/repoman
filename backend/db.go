@@ -669,6 +669,8 @@ func (a *App) startDrop(repo *Repo, u *User) (<-chan struct{}, error) {
 	return done, nil
 }
 
+// dropRepo keeps trying until everything is gone. Giving up would free the name while files are left, and a new
+// repository of that name would inherit them.
 func (a *App) dropRepo(name string, u *User) {
 	defer a.dropping.Delete(name)
 	n, failed := 0, 0
@@ -678,25 +680,35 @@ func (a *App) dropRepo(name string, u *User) {
 		if n += len(list); n > deleteBatch { // nobody waits for the rest: leave the disk and the lock to those who upload
 			time.Sleep(time.Since(start))
 		}
-		if err != nil && failed < 10 { // half a minute in all, e.g. for a database locked by a long VACUUM
-			failed++
-			time.Sleep(time.Duration(failed) * 500 * time.Millisecond)
+		if err == nil && len(list) == 0 {
+			var gone bool
+			if gone, err = a.dropEmptyRepo(name); gone {
+				break
+			}
+		}
+		if err == nil {
+			failed = 0
 			continue
 		}
-		if err != nil {
-			log.Printf("deleting repository %s: %v (it continues at the next start)", name, err)
-			return
+		if failed++; failed == 1 || failed%100 == 0 { // e.g. a full disk, or a database locked by a long VACUUM
+			log.Printf("deleting repository %s: %v (trying again)", name, err)
 		}
-		if len(list) == 0 {
-			break
-		}
-		failed = 0
-	}
-	if _, err := a.db.Exec(`DELETE FROM repositories WHERE name=?`, name); err != nil {
-		log.Printf("deleting repository %s: %v (it continues at the next start)", name, err)
-		return
+		time.Sleep(min(time.Duration(failed)*500*time.Millisecond, 30*time.Second))
 	}
 	a.audit(u, "repository.delete", name, n, "assets")
+}
+
+// dropEmptyRepo removes the repository itself, unless an upload that was already under way has just added a file:
+// the database would remove that along with the repository, but leave its content on disk.
+func (a *App) dropEmptyRepo(name string) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var files bool
+	if err := a.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM assets WHERE repo=?)`, name).Scan(&files); err != nil || files {
+		return false, err
+	}
+	_, err := a.db.Exec(`DELETE FROM repositories WHERE name=?`, name)
+	return err == nil, err
 }
 
 // resumeDrops finishes repository deletions that a restart interrupted.
@@ -709,14 +721,19 @@ func (a *App) resumeDrops() error {
 	var names []string
 	for rows.Next() {
 		var n string
-		rows.Scan(&n)
+		if err := rows.Scan(&n); err != nil {
+			return err
+		}
 		names = append(names, n)
+	}
+	if err := rows.Err(); err != nil {
+		return err
 	}
 	for _, n := range names {
 		a.dropping.Store(n, true)
 		go a.dropRepo(n, nil)
 	}
-	return rows.Err()
+	return nil
 }
 
 func (a *App) gcLocked(sha string) {

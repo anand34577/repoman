@@ -3,6 +3,15 @@
 All notable changes to RepoMan. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Deleting a repository is tried again until everything is gone. After repeated errors it used to wait for the next start: it was
+  reported as finished, and a new repository of the same name could show the files that were left.
+- A repository that cannot be removed from its groups is no longer deleted; the error is reported instead.
+- Deleting a Docker image or layer reports a server error instead of "manifest unknown" or success.
+
 ## [1.10.1]
 
 Repository deletion on a busy server.
