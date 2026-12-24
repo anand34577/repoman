@@ -3,7 +3,83 @@
 All notable changes to RepoMan. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.10.0]
+
+A redesigned, calmer interface, and a server that stays fast with hundreds of thousands of artifacts.
+
+### Upgrade notes
+
+- The first start builds new indexes and totals: about 15 seconds per million artifacts. The database grows by about a quarter.
+- `GET /api/repositories/{name}/components` and `/package` now list at most the newest 100 versions (and `/package` the first
+  100 files) of each package, with the full counts next to them. `/package/versions` and `/package/files` page through all.
+- `GET /api/users` returns at most 1000 users per request; use `offset` for more.
+- Through a group, a file no member has now gives *502* instead of *404* while a proxy member's upstream is down.
+
+### Added
+
+- The sidebar collapses to icons, and the choice is remembered.
+- The theme can follow the system again after picking light or dark (Light, Dark, System).
+- The command palette (Ctrl+K or `/`) can search all artifacts for what you typed; it replaces the second search box in the header.
+- Repository filters and sorting are part of the URL, so Back returns to the same list. Columns sort by their headers.
+- The tab of a package page is part of the URL.
+- Webhooks and notification channels can subscribe to promotions, bulk deletions and cache warming.
+- The downloads and storage growth charts show the figures of the day under the pointer.
+- The group form says when a group that is not private also serves private members. The documentation and the *Private*
+  setting now describe this too; the behaviour is unchanged.
+- *Verify blob store* reads every file and compares checksums, instead of only checking that files exist. Damaged cached files
+  are downloaded again; damaged uploads can be repaired by uploading the same file again.
+- Versions and files of a package can be filtered and are shown in pages.
+- Docker tag lists and the catalog support paging (`?n=`, `?last=`).
+- Users can be filtered by role, and long token lists have a filter and pages.
+
+### Changed
+
+- Lists of users, webhooks, channels, tokens and audit events are readable on phones without scrolling sideways.
+- The repository wizard keeps what you typed when you go back, and shows problems on the fields themselves.
+- New layout for the dashboard: key figures in one strip, downloads next to repository health, and only the setup steps still to do.
+- Text on coloured badges and secondary text have more contrast, in light and dark mode.
+- Versions, events and names on badges keep their own case (`2.0.0-rc1` was shown as `2.0.0-RC1`).
+- The save bar of long forms appears only while there are unsaved changes.
+- The storage page lists repositories in pages.
+- Much faster on large servers. With 600,000 artifacts: searching `version:` or `uploader:` without a match 380 → 1 ms, a
+  group's components 310 → 10 ms, opening a large Maven group in Browse 545 → 57 ms, the dashboard after a change 457 → 64 ms.
+- Deleting a repository returns at once; a large one is emptied in the background, while uploads and downloads continue.
+- Simultaneous uploads to an APT or YUM repository share index rebuilds, and deleting npm packages updates only those packages.
+- Checksums other than SHA-256 are computed once and kept, instead of on every view of a package.
+- Webhooks and notification channels each have their own bounded queue, so one that hangs no longer delays the others.
+- The web UI now uses React 19 and Mantine 9.
+
+### Fixed
+
+- With redeploy off, several simultaneous uploads of the same file could all be accepted. Now exactly one is.
+- When an upstream was down, groups and npm proxies answered "not found" for files they could not look up. They now report the outage.
+- A problem in one repository stopped the cleanup of all repositories after it.
+- Uploaded files are flushed to disk before they are recorded, so a power cut cannot leave an artifact with empty content.
+- Saving a repository's Access tab after its overrides had failed to load would have removed the existing overrides. The editor is now shown only once they are loaded.
+- The package page was unreadable on phones.
+- Checkboxes looked like radio buttons.
+- With the system's reduced-motion setting on, a page could occasionally stay blank.
+- Browse and Components showed nothing when loading failed, and any server error was reported as "Repository not found". Both now explain the problem and offer a retry.
+- The storage page showed "0 B" while it was still loading.
+- Cleanup of hosted Docker repositories deleted layers of images still in use, because clients skip layers they already
+  have. Everything a used image needs is now kept, so cleanup removes less than before.
+- Cleanup of hosted npm repositories could delete the metadata of packages still in use, making them "not found".
+- Importing a configuration with an invalid webhook URL could crash the server.
+- With redeploy off, a crafted `npm publish` could replace the tarball of an existing version.
+- A download through a group that broke off halfway could look complete to the client.
+- Promoting an artifact while its source was being deleted could leave an unreadable copy.
+- Download counts are kept when the database is busy, instead of being lost.
+- A rejected change to a user (for example a password that is too short) no longer applies the rest of the change.
+- Importing a configuration keeps disabled accounts disabled.
+- Testing an unsaved remote URL no longer marks the running proxy as unavailable.
+- Docker proxies work with registries whose token service returns only `access_token`.
+- A Git LFS request with an invalid object id gets an error instead of a dropped connection.
+- Webhooks and channels limited to some repositories now receive their promotions.
+- `/v2/_catalog` is much faster on large servers.
+
+### Security
+
+- `DELETE /api/assets/{id}` no longer reveals the names of repositories hidden from the caller.
 
 ## [1.9.4]
 
