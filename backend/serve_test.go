@@ -61,7 +61,7 @@ func TestServeLifecycle(t *testing.T) {
 		client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
 		var resp *http.Response
 		var err error
-		for i := 0; i < 100; i++ {
+		for i := 0; i < 600; i++ { // slow only on a busy machine
 			if resp, err = client.Get(scheme + "://" + cfg.Addr + "/healthz"); err == nil {
 				break
 			}

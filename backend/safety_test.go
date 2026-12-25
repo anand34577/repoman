@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -106,7 +108,16 @@ func TestCrashKeepsConfirmedUploads(t *testing.T) {
 				}
 			}()
 		}
-		time.Sleep(1200 * time.Millisecond)
+		time.Sleep(time.Second)
+		for range 300 { // on a busy machine, until something has happened
+			mu.Lock()
+			n := len(stored)
+			mu.Unlock()
+			if n >= 30*(round+1) {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
 		cmd.Process.Kill()
 		cmd.Wait()
 		wg.Wait()
@@ -387,4 +398,57 @@ func TestDockerManifestNeedsItsLayers(t *testing.T) {
 	// from another image of the repository
 	e.must("second image", 201, "PUT", "/v2/"+repo+"/other/manifests/1", strings.NewReader(manifest("layer")), "admin:admin123", "Content-Type", typ)
 	e.must("its layer", 200, "GET", "/v2/"+repo+"/other/blobs/"+digest("layer"), nil, "admin:admin123")
+}
+
+// Current huggingface_hub versions list a repository's files with these two calls.
+func TestHuggingFaceHostedFileList(t *testing.T) {
+	e := newEnv(t)
+	e.must("repo", 200, "POST", "/api/repositories", strings.NewReader(`{"name":"hf","format":"huggingface","type":"hosted"}`), "admin:admin123")
+	for _, p := range []string{"config.json", "onnx/model.bin", "onnx/deep/a.txt"} {
+		e.must("upload", 201, "PUT", "/repository/hf/org/m/resolve/main/"+p, strings.NewReader(p), "admin:admin123")
+	}
+	names := func(body string) string {
+		var l []hfEntry
+		if err := json.Unmarshal([]byte(body), &l); err != nil {
+			t.Fatal(body)
+		}
+		var out []string
+		for _, x := range l {
+			out = append(out, x.Type[:1]+":"+x.Path)
+		}
+		slices.Sort(out)
+		return strings.Join(out, " ")
+	}
+	for p, want := range map[string]string{
+		"tree/main": "d:onnx f:config.json", "tree/main?recursive=false": "d:onnx f:config.json",
+		"tree/" + strings.Repeat("a", 40) + "?recursive=True&expand=False": "d:onnx d:onnx/deep f:config.json f:onnx/deep/a.txt f:onnx/model.bin",
+		"tree/main/onnx": "d:onnx/deep f:onnx/model.bin",
+	} {
+		if got := names(e.must(p, 200, "GET", "/repository/hf/api/models/org/m/"+p, nil, "admin:admin123")); got != want {
+			t.Errorf("%s: %s, want %s", p, got, want)
+		}
+	}
+	b := e.must("paths-info", 200, "POST", "/repository/hf/api/models/org/m/paths-info/main", strings.NewReader(`{"paths":["onnx","onnx/model.bin","nope"]}`), "admin:admin123", "Content-Type", "application/json")
+	if names(b) != "d:onnx f:onnx/model.bin" {
+		t.Error(b)
+	}
+	e.must("unknown model", 404, "GET", "/repository/hf/api/models/org/none/tree/main", nil, "admin:admin123")
+	e.must("unknown folder", 404, "GET", "/repository/hf/api/models/org/m/tree/main/none", nil, "admin:admin123")
+}
+
+func TestCleanupPolicyCanBeTriedFirst(t *testing.T) {
+	e := newEnv(t)
+	for i := range 3 {
+		if _, err := e.a.putAsset("maven-releases", fmt.Sprintf("g/a/%d/a-%d.jar", i, i), strings.NewReader(fmt.Sprint(i)), assetMeta{Component: "g:a", Version: fmt.Sprint(i), Uploader: "admin"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b := e.must("try", 200, "POST", "/api/repositories/maven-releases/cleanup?dryRun=1&cleanupDays=0&retainVersions=1", nil, "admin:admin123"); !strings.Contains(b, `"count":2`) {
+		t.Fatal(b)
+	}
+	e.must("bad number", 400, "POST", "/api/repositories/maven-releases/cleanup?dryRun=1&retainVersions=-1", nil, "admin:admin123")
+	e.must("never without dryRun", 400, "POST", "/api/repositories/maven-releases/cleanup?retainVersions=1", nil, "admin:admin123")
+	if r, _ := e.a.getRepo("maven-releases"); r.RetainVersions != 0 {
+		t.Fatal("trying a policy saved it")
+	}
 }

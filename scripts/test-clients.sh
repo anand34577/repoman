@@ -105,10 +105,11 @@ check_helm() {
 
 check_go() { # the go command sends no credentials over plain HTTP, so these repositories stay public
   local mod=git.example.com/acme/lib ver=v1.2.3
-  mkdir -p "z/$mod@$ver" app
-  printf 'module %s\n\ngo 1.21\n' $mod >"z/$mod@$ver/go.mod"; printf 'package lib\n\nconst Two = 2\n' >"z/$mod@$ver/lib.go"
-  (cd z && zip -qr ../lib.zip .)
-  upload "z/$mod@$ver/go.mod" "go-hosted/$mod/@v/$ver.mod"; upload lib.zip "go-hosted/$mod/@v/$ver.zip"
+  git init -q lib; mkdir app
+  printf 'module %s\n\ngo 1.21\n' $mod >lib/go.mod; printf 'package lib\n\nconst Two = 2\n' >lib/lib.go
+  git -C lib add . && git -C lib -c user.name=t -c user.email=t@example.com commit -qm lib && git -C lib tag $ver
+  git -C lib archive --format=zip --prefix=$mod@$ver/ -o ../lib.zip $ver
+  upload lib/go.mod "go-hosted/$mod/@v/$ver.mod"; upload lib.zip "go-hosted/$mod/@v/$ver.zip"
   export GOPROXY=$BASE/repository/go-public/ GONOSUMDB=git.example.com GOFLAGS=-modcacherw GOMODCACHE=$PWD/mod
   cd app && go mod init app && printf 'package main\n\nimport (\n"fmt"\n"%s"\n"rsc.io/quote"\n)\n\nfunc main() { fmt.Println(lib.Two, quote.Hello() != "") }\n' $mod >main.go
   go get $mod@latest rsc.io/quote@v1.5.2 && test "$(go run .)" = "2 true"
@@ -197,9 +198,11 @@ check_huggingface() {
   repo '{"name":"hf-proxy","format":"huggingface","type":"proxy","remoteUrl":"https://huggingface.co","private":true}'
   echo '{"model_type":"acme"}' >config.json
   upload config.json hf/acme/my-model/resolve/main/config.json
+  upload config.json hf/acme/my-model/resolve/main/onnx/config.json
   python3 -m venv venv && venv/bin/pip -q install huggingface_hub
   export HF_TOKEN=$TOKEN HF_HOME=$PWD/home HF_HUB_DISABLE_TELEMETRY=1
-  HF_ENDPOINT=$BASE/repository/hf venv/bin/python -c 'from huggingface_hub import snapshot_download as d; import json; assert json.load(open(d("acme/my-model")+"/config.json"))["model_type"]=="acme"'
+  HF_ENDPOINT=$BASE/repository/hf venv/bin/python -c 'from huggingface_hub import snapshot_download as d; import json; assert json.load(open(d("acme/my-model")+"/onnx/config.json"))["model_type"]=="acme"'
+  HF_ENDPOINT=$BASE/repository/hf-proxy venv/bin/python -c 'from huggingface_hub import snapshot_download as d; import os; assert os.listdir(d("hf-internal-testing/tiny-random-bert", allow_patterns="*.json"))'
   HF_ENDPOINT=$BASE/repository/hf-proxy venv/bin/python -c 'from huggingface_hub import hf_hub_download as d; import json; json.load(open(d("hf-internal-testing/tiny-random-bert","config.json")))'
 }
 
