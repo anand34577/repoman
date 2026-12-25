@@ -201,7 +201,11 @@ function Backup() {
         )}
       </Section>
       <Section title="Backing up artifacts">
-        <Text size="sm">Everything RepoMan stores lives in its data directory (database + blobs). For a consistent backup, stop the server or snapshot the volume, then copy the whole directory.</Text>
+        <Stack gap="xs">
+          <Text size="sm">This command copies the database and every artifact to another directory while the server keeps running. Run it every night, to another disk: after the first time it copies only what is new.</Text>
+          <Group gap="xs" wrap="nowrap"><Code block tabIndex={0} style={{ flex: 1 }}>repoman backup /backup/repoman</Code><Copy value="repoman backup /backup/repoman" /></Group>
+          <Text size="sm" c="dimmed">To restore, stop the server, put the copy in place as its data directory and start it. The guide under Guides & docs has the commands for Docker and Windows.</Text>
+        </Stack>
       </Section>
     </Stack>
   )

@@ -44,7 +44,7 @@ export default function PackagePage() {
   const info = p.info
   const del = () => confirmAction({
     title: `Delete ${component} ${p.version}?`, danger: true, label: 'Delete',
-    body: 'Every file of this version is removed. This cannot be undone.',
+    body: <Text size="sm">Every file of this version is removed. This cannot be undone.{p.dependents > 0 && <> <b>{plural(p.dependents, 'package')}</b> on this server {p.dependents === 1 ? 'depends' : 'depend'} on {component}; see “Used by”.</>}</Text>,
     onConfirm: () => api(`/repositories/${name}/components?component=${encodeURIComponent(component)}&version=${encodeURIComponent(p.version)}`, { method: 'DELETE' })
       .then(() => { notifyOk('Version deleted'); navigate(`/repositories/${name}/components`) }).catch(notifyError),
   })
@@ -66,7 +66,7 @@ export default function PackagePage() {
             {info.description && <Text size="sm" mt="xs" maw={720}>{info.description}</Text>}
           </div>
         </Group>
-        <Group gap="xs" wrap="nowrap">
+        <Group gap="xs">
           {p.versions.length > 1 && <Select size="sm" w={150} aria-label="Version" allowDeselect={false} searchable value={p.version} onChange={setVersion} data={[...new Set([p.version, ...p.versions.map((v) => v.version)])]} nothingFoundMessage={p.versionCount > p.versions.length ? 'Older versions are on the Versions tab' : 'No such version'} />}
           {PROMOTABLE.includes(r.format) && p.version && <Button variant="light" leftSection={<IconBolt size={16} />} onClick={() => setPromoting(true)}>Promote</Button>}
           {canWrite && r.type !== 'group' && p.version && <Button variant="light" color="red" leftSection={<IconTrash size={16} />} onClick={del}>Delete</Button>}
@@ -77,7 +77,7 @@ export default function PackagePage() {
         { label: 'Versions', value: p.versionCount.toLocaleString() },
         { label: 'Total downloads', value: p.downloadsTotal.toLocaleString() },
         { label: 'Dependencies', value: info.dependencies.length.toLocaleString() },
-        { label: 'Used by', value: plural(p.dependents, 'package') },
+        { label: 'Used by packages', value: p.dependents.toLocaleString() },
       ]} />
 
       <Tabs value={tab} onChange={setTab} keepMounted={false}>
@@ -100,11 +100,11 @@ export default function PackagePage() {
                 <Text fw={600} size="sm" mb="xs">Details</Text>
                 <Table variant="vertical" layout="fixed" verticalSpacing={4}>
                   <Table.Tbody>
-                    <Table.Tr><Table.Th w={96}>Licence</Table.Th><Table.Td>{info.licenses?.join(', ') || '—'}</Table.Td></Table.Tr>
-                    <Table.Tr><Table.Th>Homepage</Table.Th><Table.Td style={{ wordBreak: 'break-all' }}>{info.url ? <Anchor href={info.url} target="_blank" rel="noreferrer noopener" size="sm">{info.url} <IconExternalLink size={12} /></Anchor> : '—'}</Table.Td></Table.Tr>
-                    <Table.Tr><Table.Th>Source</Table.Th><Table.Td style={{ wordBreak: 'break-all' }}>{info.scm || '—'}</Table.Td></Table.Tr>
-                    <Table.Tr><Table.Th>Developers</Table.Th><Table.Td>{info.developers?.join(', ') || '—'}</Table.Td></Table.Tr>
-                    <Table.Tr><Table.Th>Updated</Table.Th><Table.Td><When unix={p.updatedAt} never="—" /></Table.Td></Table.Tr>
+                    {!!info.licenses?.length && <Table.Tr><Table.Th w={96}>Licence</Table.Th><Table.Td>{info.licenses.join(', ')}</Table.Td></Table.Tr>}
+                    {!!info.url && <Table.Tr><Table.Th>Homepage</Table.Th><Table.Td style={{ wordBreak: 'break-all' }}><Anchor href={info.url} target="_blank" rel="noreferrer noopener" size="sm">{info.url} <IconExternalLink size={12} /></Anchor></Table.Td></Table.Tr>}
+                    {!!info.scm && <Table.Tr><Table.Th>Source</Table.Th><Table.Td style={{ wordBreak: 'break-all' }}>{info.scm}</Table.Td></Table.Tr>}
+                    {!!info.developers?.length && <Table.Tr><Table.Th>Developers</Table.Th><Table.Td>{info.developers.join(', ')}</Table.Td></Table.Tr>}
+                    <Table.Tr><Table.Th w={96}>Updated</Table.Th><Table.Td><When unix={p.updatedAt} never="—" /></Table.Td></Table.Tr>
                   </Table.Tbody>
                 </Table>
               </Card>

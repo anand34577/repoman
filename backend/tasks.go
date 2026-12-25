@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -36,12 +37,12 @@ type taskState struct {
 }
 
 var taskDefs = []taskDef{
-	{"cleanup", "Run cleanup policies", "Applies every repository's cleanup policy: delete assets unused for N days and keep only the newest N versions per component.", time.Hour, (*App).cleanupAll},
+	{"cleanup", "Run cleanup policies", "Applies every repository's cleanup policy: delete artifacts unused for N days and keep only the newest N versions per component.", time.Hour, (*App).cleanupAll},
 	{"purge", "Purge expired data", "Deletes expired sessions and tokens, abandoned Docker uploads, and audit events past the retention period.", time.Hour, (*App).purge},
-	{"blob-compact", "Compact blob store", "Removes content files that no asset references (e.g. after a crash) and stale temporary files.", 24 * time.Hour, (*App).compactBlobs},
+	{"blob-compact", "Compact blob store", "Removes stored files that no artifact uses anymore, for example after a crash, and old temporary files.", 24 * time.Hour, (*App).compactBlobs},
 	{"storage-snapshot", "Record storage usage", "Stores each repository's size once a day so the Storage page can chart growth, and trims download history older than 400 days.", 24 * time.Hour, (*App).storageSnapshot},
-	{"optimize-db", "Optimize database", "Runs SQLite VACUUM and ANALYZE to reclaim disk space and keep queries fast.", 7 * 24 * time.Hour, (*App).optimizeDB},
-	{"blob-verify", "Verify blob store", "Reads every stored file and compares it with its SHA-256 checksum. Damaged files are set aside: cached ones are downloaded again when needed, uploaded ones are listed so they can be uploaded again. Takes a while on a large store.", 0, (*App).verifyBlobs},
+	{"optimize-db", "Optimize database", "Compacts the database (SQLite VACUUM and ANALYZE) to free disk space and keep pages fast.", 7 * 24 * time.Hour, (*App).optimizeDB},
+	{"blob-verify", "Verify blob store", "Checks the database, reads every stored file and compares it with its SHA-256 checksum. Damaged files are set aside: cached ones are downloaded again when needed, uploaded ones are listed so they can be uploaded again. Takes a while on a large store.", 0, (*App).verifyBlobs},
 	{"deps-index", "Index package dependencies", "Reads every Maven pom, go.mod, conda package and hosted npm package to record what depends on what (the Dependents list on package pages). New uploads are indexed automatically.", 0, (*App).indexDepsAll},
 	{"rebuild-indexes", "Rebuild hosted indexes", "Regenerates apt Release/Packages, yum repodata and npm package metadata for all hosted repositories.", 0, (*App).reindexAll},
 }
@@ -354,7 +355,10 @@ func (a *App) cleanupAll() (string, error) {
 		}
 		total, bytes = total+n, bytes+b
 	}
-	return fmt.Sprintf("Deleted %d assets (%s)", total, humanBytes(bytes)), errors.Join(failed...)
+	if total == 0 {
+		return "Nothing to delete", errors.Join(failed...)
+	}
+	return fmt.Sprintf("Deleted %s (%s)", counted(total, "artifact"), humanBytes(bytes)), errors.Join(failed...)
 }
 
 // ---------- maintenance ----------
@@ -401,6 +405,9 @@ func (a *App) purge() (string, error) {
 		}
 	}
 	a.authMu.Unlock()
+	if tokens+events+int64(uploads) == 0 {
+		return "Nothing had expired", nil
+	}
 	return fmt.Sprintf("Removed %d expired tokens/sessions, %d audit events, %d abandoned uploads", tokens, events, uploads), nil
 }
 
@@ -444,7 +451,10 @@ func (a *App) compact(grace time.Duration) (string, error) {
 	if err == nil {
 		_, err = a.db.Exec(`DELETE FROM blob_sums WHERE NOT EXISTS (SELECT 1 FROM assets WHERE blob=blob_sums.sha)`)
 	}
-	return fmt.Sprintf("Removed %d orphaned files, freed %s", removed, humanBytes(freed)), err
+	if removed == 0 {
+		return "No unused files found", err
+	}
+	return fmt.Sprintf("Removed %s, freed %s", counted(removed, "unused file"), humanBytes(freed)), err
 }
 
 // verifyBlobs reads every content file and compares it with the checksum it is stored under.
@@ -558,6 +568,13 @@ func (a *App) optimizeDB() (string, error) {
 		return "", err
 	}
 	return "Database vacuumed and analyzed", nil
+}
+
+func counted(n int, one string) string {
+	if n != 1 {
+		one += "s"
+	}
+	return strconv.Itoa(n) + " " + one
 }
 
 func humanBytes(n int64) string {

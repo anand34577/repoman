@@ -175,3 +175,25 @@ test('leaving a half-filled repository form asks first, and a bad name is explai
   await page.getByRole('button', { name: 'Keep editing' }).click()
   await expect(page.getByRole('textbox', { name: /^Name/ })).toHaveValue('my-repo!')
 })
+
+test('a cleanup policy says what it would delete before it is saved', async ({ page }) => {
+  const saved = async () => (await (await api.get('/api/repositories/e2e-staging')).json()).retainVersions
+  await page.goto('/repositories/e2e-staging/settings')
+  await page.getByLabel(/^Keep latest versions/).fill('1')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  const dialog = page.getByRole('dialog', { name: /^Delete 3 artifacts with this policy/ })
+  await expect(dialog).toBeVisible()
+  expect(await saved()).toBe(0)
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toBeHidden()
+  expect(await saved()).toBe(0)
+})
+
+test('the package page fits on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 })
+  await page.goto('/repositories/e2e-staging/package?component=com.acme%3Alib')
+  const del = page.getByRole('button', { name: 'Delete' })
+  await expect(del).toBeVisible()
+  const box = (await del.boundingBox())!
+  expect(box.x + box.width).toBeLessThanOrEqual(360)
+})

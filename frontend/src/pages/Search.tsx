@@ -76,7 +76,7 @@ export default function Search() {
             <Button size="compact-sm" px={5} variant={s.query === currentQuery ? 'filled' : 'light'} aria-label={`Delete saved search ${s.name}`} onClick={() => forget(s)}><IconX size={13} /></Button>
           </Button.Group>
         ))}
-        <Text size="xs" c="dimmed" ml="auto">Operators: <code>version:</code> <code>repo:</code> <code>format:</code> <code>uploader:</code> <code>sha256:</code></Text>
+        <Text size="xs" c="dimmed" ml={{ sm: 'auto' }}>Operators: <code>version:</code> <code>repo:</code> <code>format:</code> <code>uploader:</code> <code>sha256:</code></Text>
       </Group>
       <LoadError error={error} retry={reload} />
       {total !== undefined && total > 0 && (

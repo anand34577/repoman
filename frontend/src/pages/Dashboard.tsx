@@ -76,7 +76,7 @@ function GettingStarted({ setup }: { setup: Stats['setup'] }) {
         </Group>
         <CloseButton aria-label="Hide checklist" onClick={() => setHidden(true)} />
       </Group>
-      <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="xl" verticalSpacing="lg">
+      <SimpleGrid cols={{ base: 1, sm: 2, lg: open.length === 4 ? 4 : 3 }} spacing="xl" verticalSpacing="lg">
         {open.map((c) => (
           <Stack key={c.key} gap={4} align="flex-start">
             <Text size="sm" fw={500}>{c.label}</Text>

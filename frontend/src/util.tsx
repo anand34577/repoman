@@ -360,3 +360,9 @@ export function confirmAction(opts: { title: string; body: ReactNode; label: str
     onConfirm: opts.onConfirm,
   })
 }
+
+/** Deletes content no artifact uses. Asked first, because after restoring an older database that can be a lot. */
+export const confirmCompact = (run: () => void) => confirmAction({
+  title: 'Delete unused files?', danger: true, label: 'Delete unused files', onConfirm: run,
+  body: 'Stored files that belong to no artifact are deleted for good. If you just restored a database, first check that all your artifacts are listed.',
+})
