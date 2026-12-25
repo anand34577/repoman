@@ -102,9 +102,10 @@ Usage:
   repoman version                  print version information
   repoman healthcheck [flags]      exit 0 if the local server answers /healthz (for Docker and monitors)
   repoman reset-password [user]    set a new password for a local account (default: admin)
+  repoman backup DIR               copy database and artifacts to DIR, also while the server runs
   repoman service <action>         Windows only: install | uninstall | start | stop | status
 
-Flags for serve, healthcheck and reset-password:
+Flags for serve, healthcheck, backup and reset-password:
   --config FILE     env file with RM_* settings (default: repoman.env next to the binary)
   --addr ADDR       listen address (RM_ADDR, default :8081)
   --data-dir DIR    data directory (RM_DATA_DIR, default ./data)
@@ -150,6 +151,8 @@ func main() {
 		fmt.Println(versionString())
 	case "healthcheck":
 		err = cmdHealthcheck(args)
+	case "backup":
+		err = cmdBackup(args)
 	case "reset-password":
 		err = cmdResetPassword(args)
 	case "service":
@@ -210,6 +213,14 @@ func serve(ctx context.Context, cfg Config) error {
 		return err
 	}
 	defer closeLog()
+	unlock, err := lockDataDir(cfg.DataDir)
+	if err != nil {
+		return fmt.Errorf("opening data directory %s: %w", cfg.DataDir, err)
+	}
+	defer unlock()
+	if err := backupBeforeUpgrade(cfg.DataDir); err != nil {
+		log.Printf("WARNING: the database could not be copied before the upgrade: %v", err)
+	}
 	a, err := newApp(cfg.DataDir)
 	if err != nil {
 		return fmt.Errorf("opening data directory %s: %w", cfg.DataDir, err)
@@ -257,6 +268,7 @@ func serve(ctx context.Context, cfg Config) error {
 		log.Printf("serving plain HTTP: put RepoMan behind a TLS reverse proxy or set RM_TLS_CERT/RM_TLS_KEY before exposing it beyond localhost")
 	}
 	a.audit(nil, "system.start", "repoman", version)
+	a.setJSON("version", version)
 
 	select {
 	case err := <-errc:
@@ -399,6 +411,9 @@ func newApp(dataDir string) (*App, error) {
 		if err := os.MkdirAll(dataDir, 0o700); err != nil {
 			return nil, err
 		}
+	}
+	if err := checkDatabasePresent(dataDir); err != nil {
+		return nil, err
 	}
 	for _, d := range []string{"blobs", "uploads"} {
 		if err := os.MkdirAll(filepath.Join(dataDir, d), 0o700); err != nil {

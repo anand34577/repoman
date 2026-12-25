@@ -49,8 +49,8 @@ func (a *App) storageSnapshot() (string, error) {
 }
 
 // scanBlobs walks the content store. With remove it deletes content files no asset references and stale
-// temporary files; without, it only counts what that would free.
-func (a *App) scanBlobs(remove bool) (files int, freed int64, err error) {
+// temporary files; without, it only counts what that would free. Unreferenced content younger than grace stays.
+func (a *App) scanBlobs(remove bool, grace time.Duration) (files int, freed int64, err error) {
 	err = filepath.WalkDir(a.blobs.dir, func(p string, d fs.DirEntry, werr error) error {
 		if werr != nil || d.IsDir() {
 			return nil
@@ -67,7 +67,7 @@ func (a *App) scanBlobs(remove bool) (files int, freed int64, err error) {
 				os.Remove(p)
 			}
 			files, freed = files+1, freed+info.Size()
-		case shaName.MatchString(name):
+		case shaName.MatchString(name) && (grace == 0 || time.Since(info.ModTime()) > grace):
 			if remove {
 				a.mu.Lock()
 				a.gcLocked(name) // deletes only if no asset references it
@@ -173,7 +173,7 @@ func (a *App) storageAPI(w http.ResponseWriter, r *http.Request, u *User) (any, 
 		out.Series = append(out.Series, storagePoint{time.Unix(d*86400, 0).UTC().Format("2006-01-02"), physical[d], logical[d]})
 	}
 	if r.URL.Query().Get("scan") != "" {
-		n, freed, err := a.scanBlobs(false)
+		n, freed, err := a.scanBlobs(false, 0)
 		if err != nil {
 			return nil, err
 		}

@@ -942,7 +942,7 @@ func (a *App) promoteAPI(w http.ResponseWriter, r *http.Request, u *User) (any, 
 		return nil, err
 	}
 	if req.Move { // also rewrites the source's maven-metadata.xml
-		if _, err := a.deleteListed(todo); err != nil {
+		if _, err := a.deleteListed(todo, false); err != nil {
 			return nil, err
 		}
 	}
@@ -961,17 +961,23 @@ func (a *App) mavenRewriteMetadata(repo *Repo, comp string) error {
 	if !ok {
 		return nil
 	}
-	rows, err := a.db.Query(`SELECT version FROM assets WHERE repo=? AND component=? AND version!='' AND uploader!='system' GROUP BY version ORDER BY MAX(created_at)`, repo.Name, comp)
+	rows, err := a.db.Query(`SELECT version FROM assets WHERE repo=? AND component=? AND version!='' AND uploader!='system' GROUP BY version ORDER BY MAX(created_at), MAX(id)`, repo.Name, comp)
 	if err != nil {
 		return err
 	}
 	var versions []string
 	for rows.Next() {
 		var v string
-		rows.Scan(&v)
+		if err := rows.Scan(&v); err != nil {
+			rows.Close()
+			return err
+		}
 		versions = append(versions, v)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil { // a half-read list must not become the list of versions
+		return err
+	}
 	p := strings.ReplaceAll(g, ".", "/") + "/" + art + "/maven-metadata.xml"
 	if len(versions) == 0 { // every version is gone: metadata listing them would send clients to 404s
 		_, err := a.deleteAssets(`repo=? AND path IN (?,?,?)`, repo.Name, p, p+".md5", p+".sha1")

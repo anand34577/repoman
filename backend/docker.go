@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Docker Registry HTTP API v2. Image names are "<repository>/<image>", e.g.
@@ -313,6 +314,13 @@ func (a *App) dockerManifest(w http.ResponseWriter, r *http.Request, repo *Repo,
 				return
 			}
 		}
+		if missing, err := a.dockerUseBlobs(repo, image, data); err != nil {
+			dockerErr(w, 500, "UNKNOWN", clientError(err))
+			return
+		} else if missing != "" {
+			dockerErr(w, 400, "MANIFEST_BLOB_UNKNOWN", "push "+missing+" first: this image needs it")
+			return
+		}
 		meta := assetMeta{ContentType: r.Header.Get("Content-Type"), Component: image, Uploader: u.Username}
 		if _, err := a.putAsset(repo.Name, prefix+digest, bytes.NewReader(data), meta); err != nil {
 			var he httpErr
@@ -360,6 +368,42 @@ func (a *App) dockerManifest(w http.ResponseWriter, r *http.Request, repo *Repo,
 	default:
 		dockerErr(w, 405, "UNSUPPORTED", "method not allowed")
 	}
+}
+
+// dockerUseBlobs marks the config and layers of a manifest as just used and returns the first one that is not
+// stored. Clients skip layers the server has, so without this a cleanup between that check and the push of the
+// manifest would leave an image that cannot be pulled.
+func (a *App) dockerUseBlobs(repo *Repo, image string, manifest []byte) (missing string, err error) {
+	type ref struct {
+		Digest string
+		URLs   []string // stored elsewhere (Windows base layers): not pushed
+	}
+	var doc struct {
+		Config ref
+		Layers []ref
+	}
+	if json.Unmarshal(manifest, &doc) != nil {
+		return "", nil
+	}
+	for _, d := range append([]ref{doc.Config}, doc.Layers...) {
+		if !reDigest.MatchString(d.Digest) || len(d.URLs) > 0 {
+			continue
+		}
+		p := image + "/blobs/" + d.Digest
+		res, err := a.db.Exec(`UPDATE assets SET updated_at=? WHERE repo=? AND path=?`, time.Now().Unix(), repo.Name, p)
+		if err != nil {
+			return "", err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			continue
+		}
+		if _, err := a.dockerLinkBlob(repo, p); errors.Is(err, errNotFound) {
+			return d.Digest, nil
+		} else if err != nil {
+			return "", err
+		}
+	}
+	return "", nil
 }
 
 // dockerTags returns nil when the image is unknown.

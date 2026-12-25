@@ -210,7 +210,8 @@ func ensureSearchIndex(db *sql.DB) bool {
 func openDB(file string) (*sql.DB, error) {
 	// every transaction here writes, so it takes the write lock when it begins and waits its turn: one that starts as a
 	// reader fails at once ("database is locked") when somebody else commits before its first write
-	dsn := "file:" + filepath.ToSlash(file) + "?_txlock=immediate&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=synchronous(NORMAL)"
+	// synchronous FULL: an upload that was confirmed is still there after a power cut
+	dsn := "file:" + filepath.ToSlash(file) + "?_txlock=immediate&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=synchronous(FULL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
