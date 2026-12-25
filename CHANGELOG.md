@@ -3,6 +3,15 @@
 All notable changes to RepoMan. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.11.1]
+
+The first published release of the 1.11 series: 1.11.0 was held back because of the problem below. Everything listed under 1.11.0 is included.
+
+### Fixed
+
+- With many writes at once on a slow disk, some uploads and other changes could fail with "database is locked". Writes now
+  queue inside the server and take turns.
+
 ## [1.11.0]
 
 ### Upgrade notes
