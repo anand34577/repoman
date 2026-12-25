@@ -99,6 +99,9 @@ jobs:
       - name: Shell scripts (installers) pass shellcheck
         run: shellcheck -s sh -S warning -e SC2034 scripts/get.sh deploy/lib.sh deploy/linux/install.sh deploy/macos/install.sh
 
+      - name: Shell scripts (tests) pass shellcheck
+        run: shellcheck -S warning -e SC2034 scripts/test-clients.sh scripts/test-upgrade.sh
+
       - name: go.mod is tidy
         working-directory: backend
         run: |
@@ -135,12 +138,21 @@ jobs:
           cache-dependency-path: backend/go.sum
 
       - name: Build every release archive
-        run: scripts/build-release.sh 0.0.0-ci
+        run: scripts/build-release.sh 99.0.0 # newer than any release, so that the installers upgrade to it
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: archives
+          path: |
+            dist/*_linux_amd64.tar.gz
+            dist/*_macos_arm64.tar.gz
+            dist/*_windows_amd64.zip
+          retention-days: 1
 
       - name: Linux binary starts and reports healthy
         run: |
-          tar -xzf dist/repoman_0.0.0-ci_linux_amd64.tar.gz
-          cd repoman_0.0.0-ci_linux_amd64
+          tar -xzf dist/repoman_99.0.0_linux_amd64.tar.gz
+          cd repoman_99.0.0_linux_amd64
           ./repoman version
           RM_ADDR=127.0.0.1:18081 RM_DATA_DIR="$RUNNER_TEMP/data" ./repoman serve &
           for i in $(seq 1 30); do
@@ -172,3 +184,40 @@ jobs:
           done
           docker logs repoman
           exit 1
+
+  clients:
+    name: Real package clients
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: archives
+      - run: |
+          command -v rpmbuild >/dev/null || sudo apt-get install -y -qq rpm
+          tar -xzf repoman_99.0.0_linux_amd64.tar.gz
+          scripts/test-clients.sh repoman_99.0.0_linux_amd64/repoman
+
+  upgrade:
+    name: Install, upgrade, restore (${{ matrix.os }})
+    needs: package
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: archives
+      - if: runner.os != 'Windows'
+        run: sudo CI=true bash scripts/test-upgrade.sh repoman_99.0.0_${{ runner.os == 'macOS' && 'macos_arm64' || 'linux_amd64' }}.tar.gz
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/test-upgrade.ps1 -Archive repoman_99.0.0_windows_amd64.zip
