@@ -353,7 +353,7 @@ function AssetDrawer({ asset, repo, canWrite, onClose, onDeleted }: { asset?: As
   const base = useBaseUrl()
   const del = (a: Asset) => confirmAction({
     title: 'Delete this artifact?', danger: true, label: 'Delete',
-    body: <Text size="sm" style={{ wordBreak: 'break-all' }}>{a.path}{['apt', 'yum', 'npm', 'conda'].includes(repo.format) && ' — the repository index is updated automatically.'}</Text>,
+    body: <Text size="sm" style={{ wordBreak: 'break-all' }}><b>{a.path}</b> is removed{repo.type === 'proxy' ? ' from the cache and downloaded again when someone needs it.' : '. This cannot be undone.'}</Text>,
     onConfirm: () => api(`/assets/${a.id}`, { method: 'DELETE' }).then(() => { notifyOk('Artifact deleted'); onDeleted() }).catch(notifyError),
   })
   const rows: [string, React.ReactNode][] = asset ? [
@@ -507,7 +507,7 @@ function Components({ repo, canWrite, onChanged }: { repo: Repo; canWrite: boole
   const toggle = (name: string) => { setOpen(open === name ? undefined : name); setAllVersions(false) }
   const del = (c: string, v?: string) => confirmAction({
     title: v ? `Delete ${c} ${v}?` : `Delete all versions of ${c}?`, danger: true, label: 'Delete',
-    body: v ? 'All files of this version are removed.' : 'Every version and file of this component is removed.',
+    body: `${v ? 'All files of this version are' : 'Every version and file of this package is'} removed. This cannot be undone.`,
     onConfirm: () => api<{ deleted: number }>(`/repositories/${repo.name}/components?component=${encodeURIComponent(c)}${v ? `&version=${encodeURIComponent(v)}` : ''}`, { method: 'DELETE' })
       .then((r) => { notifyOk(`Deleted ${plural(r.deleted, 'file')}`); reload(); onChanged() }).catch(notifyError),
   })
@@ -764,10 +764,25 @@ function Configuration({ repo, onSaved }: { repo: Repo; onSaved: () => void }) {
   useEffect(() => setR(repo), [repo])
   const dirty = JSON.stringify(r) !== JSON.stringify(repo)
   useUnsavedGuard(dirty)
-  const save = () => {
+  const put = () => {
     setBusy(true)
     api<Repo>(`/repositories/${repo.name}`, { method: 'PUT', body: r })
       .then(() => { notifyOk('Configuration saved'); onSaved() }).catch(notifyError).finally(() => setBusy(false))
+  }
+  // a new cleanup policy deletes within the hour: say how much before it is saved
+  const save = () => {
+    if ((!r.cleanupDays && !r.retainVersions) || (r.cleanupDays === repo.cleanupDays && r.retainVersions === repo.retainVersions)) return put()
+    setBusy(true)
+    api<{ count: number; size: number }>(`/repositories/${repo.name}/cleanup?dryRun=1&cleanupDays=${r.cleanupDays}&retainVersions=${r.retainVersions}`, { method: 'POST' })
+      .then((p) => {
+        if (p.count === 0) return put()
+        setBusy(false)
+        confirmAction({
+          title: `Delete ${plural(p.count, 'artifact')} with this policy?`, danger: true, label: `Save and delete ${plural(p.count, 'artifact')}`,
+          body: <Text size="sm">The new cleanup policy matches <b>{plural(p.count, 'artifact')}</b> ({formatBytes(p.size)}) that {repo.name} holds now. The hourly cleanup deletes {p.count === 1 ? 'it' : 'them'}{repo.type === 'proxy' ? '; they are downloaded again when someone needs them.' : ' for good.'}</Text>,
+          onConfirm: put,
+        })
+      }).catch((e) => { setBusy(false); notifyError(e) })
   }
   return (
     <Stack maw={820}>

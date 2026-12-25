@@ -283,7 +283,7 @@ func TestCleanupContinuesPastFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg, err := e.a.cleanupAll()
-	if err == nil || !strings.Contains(err.Error(), "aa: ") || !strings.HasPrefix(msg, "Deleted 1 assets") {
+	if err == nil || !strings.Contains(err.Error(), "aa: ") || !strings.HasPrefix(msg, "Deleted 1 artifact ") {
 		t.Fatalf("%q %v", msg, err)
 	}
 	if _, err := e.a.findAsset("zz", "old.txt"); err == nil {

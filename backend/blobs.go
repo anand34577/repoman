@@ -53,10 +53,22 @@ func (b *Blobs) Commit(tmp, sha string, size int64) error {
 		return os.Remove(tmp)
 	}
 	dst := b.path(sha)
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	dir, parent := filepath.Dir(dst), filepath.Dir(filepath.Dir(dst))
+	_, serr := os.Stat(dir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	return os.Rename(tmp, dst)
+	if err := os.Rename(tmp, dst); err != nil {
+		return err
+	}
+	// the name must survive a power cut as well, before the database refers to it
+	if err := syncDir(dir); err != nil || serr == nil {
+		return err
+	}
+	if err := syncDir(parent); err != nil {
+		return err
+	}
+	return syncDir(b.dir)
 }
 
 // SetAside takes a damaged content file out of use without destroying it; the next upload or download of the

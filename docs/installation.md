@@ -352,7 +352,8 @@ During the few seconds of restart, clients get connection errors; build tools re
 up to 30 seconds to finish before the old process exits.
 
 Read the [changelog](../CHANGELOG.md) before upgrading across versions; anything that needs your attention is
-listed under **Upgrade notes**. For the other install types, **back up the data directory first**
+listed under **Upgrade notes**. The other install types copy the database to the same place when the new version
+first starts. For a complete backup before an upgrade, run `repoman backup`
 ([how](operations.md#backup-and-restore)).
 
 ## Rolling back

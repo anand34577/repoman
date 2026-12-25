@@ -389,8 +389,8 @@ func (a *App) serveLive(s *streamSink, d *liveDL) (*Asset, error) {
 		}
 		partial = true
 	}
-	if wantCommit && (commit == "" || etag == "") {
-		return d.wait(ctx) // the commit id and ETag are derived from the content instead
+	if s.needCommit && (etag == "" || wantCommit && commit == "" || r.Method == http.MethodHead && total < 0) {
+		return d.wait(ctx) // commit id, ETag and size, which the client insists on, come from the finished file instead
 	}
 	h := s.w.Header()
 	for k, v := range s.hdr {
@@ -398,6 +398,8 @@ func (a *App) serveLive(s *streamSink, d *liveDL) (*Asset, error) {
 	}
 	if wantCommit {
 		h.Set("X-Repo-Commit", commit)
+	}
+	if s.needCommit {
 		h.Set("ETag", etag)
 	}
 	if h.Get("Content-Type") == "" {

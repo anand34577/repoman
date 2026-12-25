@@ -170,7 +170,7 @@ restart the deletion continues.
 
 | Call | Effect |
 |---|---|
-| `POST /repositories/{name}/cleanup?dryRun=1` | Preview the cleanup policy: `{"count": 12, "size": 48211003, "sample": [ …up to 50 artifacts… ]}` |
+| `POST /repositories/{name}/cleanup?dryRun=1` | Preview the cleanup policy, or with `&cleanupDays=…&retainVersions=…` one that is not saved yet: `{"count": 12, "size": 48211003, "sample": [ …up to 50 artifacts… ]}` |
 | `POST /repositories/{name}/cleanup` | Run it: `{"deleted": 12, "size": 48211003}`. 400 if no policy is configured |
 | `POST /repositories/{name}/invalidate` | Proxy only: re-check index data on next use, forget cached "not found" answers, retry the upstream now. Cached files and their dates are kept |
 | `POST /repositories/{name}/reindex` | Rebuild generated metadata (APT/YUM indexes, npm package documents) |
@@ -394,7 +394,7 @@ Admin. Maintenance jobs ([what they do](operations.md#maintenance-tasks)).
 
 | Call | |
 |---|---|
-| `GET /tasks` | `[{"id": "cleanup", "name": "…", "description": "…", "schedule": "Hourly", "nextRun": …, "lastRun": …, "durationMs": 12, "result": "Deleted 0 assets (0 B)", "error": "", "running": false}]` |
+| `GET /tasks` | `[{"id": "cleanup", "name": "…", "description": "…", "schedule": "Hourly", "nextRun": …, "lastRun": …, "durationMs": 12, "result": "Nothing to delete", "error": "", "running": false}]` |
 | `POST /tasks/{id}/run` | Start now → `{"started": true}`. 409 if it is already running. Poll `GET /tasks` for the result |
 
 Task ids: `cleanup`, `purge`, `blob-compact`, `optimize-db`, `blob-verify`, `rebuild-indexes`.

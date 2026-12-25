@@ -32,8 +32,11 @@ data/
 The database and `blobs/` belong together: the database says which blob is which artifact. Back them up
 together and restore them together.
 
-Only one RepoMan process may use a data directory at a time, and the directory must be on a local file
-system (not NFS or SMB).
+Only one RepoMan server may use a data directory at a time; a second one refuses to start. The directory must be
+on a local file system (not NFS or SMB).
+
+If `repoman.db` is missing or empty while `blobs/` holds files, the server refuses to start too, instead of
+starting empty: usually a volume is not mounted, or only part of a backup was restored.
 
 ## Backup and restore
 
@@ -45,7 +48,23 @@ are small and static.
 The backup contains secrets (password hashes, the package-signing key, upstream credentials). Store it
 encrypted and restrict access ([security](security.md#what-is-stored-and-how)).
 
-### Method 1: stop, copy, start (simplest, always consistent)
+### Method 1: `repoman backup` (no downtime)
+
+```bash
+sudo -u repoman RM_DATA_DIR=/var/lib/repoman repoman backup /backup/repoman
+```
+
+The directory must be writable for that user and lie outside the data directory, best on another disk. The command
+copies the database as of now, checks it, and then copies every artifact file, comparing each with its SHA-256. Run it
+again with the same directory, for example every night from cron, and it copies only what is new. If it is interrupted,
+the previous backup stays usable. It ends with an error if files are missing or damaged on the server.
+
+- **Windows** (elevated): `& "C:\Program Files\RepoMan\repoman.exe" backup D:\Backup\RepoMan`
+- **Docker**, with the server's volume and a directory of the host:
+  `docker run --rm --user 0 -v repoman-data:/data -v /backup/repoman:/backup ghcr.io/anand34577/repoman backup /backup`
+- Files deleted on the server stay in the backup directory. Start with a new directory from time to time to drop them.
+
+### Method 2: stop, copy, start
 
 ```bash
 sudo systemctl stop repoman
@@ -66,15 +85,16 @@ Start-Service RepoMan
 
 Docker: `docker stop repoman && docker run --rm -v repoman-data:/data -v "$PWD":/backup alpine tar -C / -czf /backup/repoman.tar.gz data && docker start repoman`
 
-### Method 2: snapshot (no downtime)
+### Method 3: snapshot (no downtime)
 
 Take an atomic snapshot of the volume that holds the data directory — LVM, ZFS, Btrfs, a cloud disk
 snapshot, VSS on Windows — and back up from the snapshot. A snapshot is like a power cut frozen in time;
 SQLite's write-ahead log makes that safe, and RepoMan recovers from it on start.
 
-### Method 3: live copy without snapshots (no downtime, two passes)
+### Method 4: live copy with your own tools (no downtime, two passes)
 
-Copying files one by one while the server runs is not atomic, so do it in an order that stays consistent:
+This is what `repoman backup` does. Copying files one by one while the server runs is not atomic, so keep to an
+order that stays consistent:
 
 ```bash
 # 1. the database, as a consistent single file (needs the sqlite3 command-line tool)
@@ -86,6 +106,13 @@ rsync -a /var/lib/repoman/blobs/ /backup/repoman/blobs/
 Database first, blobs second. The backup may then contain a few blobs the database copy does not know
 about (harmless; the *Compact blob store* task removes them after a restore), but never the reverse.
 Do **not** copy `repoman.db` with `cp` while the server runs.
+
+### Copies made before upgrades
+
+The first start of a new version copies the database to `<data dir>/backups/<time>-v<old version>/` and keeps the
+newest three. They hold no artifact files, so they are no backup, only a way back if an upgrade goes wrong: stop the
+server, put that `repoman.db` in place of the current one (delete `repoman.db-wal` and `repoman.db-shm`), and start
+the old version.
 
 ### Restore
 
@@ -238,7 +265,7 @@ A failing task records a `task.failed` event.
 |---|---|---|
 | Run cleanup policies | Hourly | Applies every repository's cleanup policy |
 | Purge expired data | Hourly | Deletes expired sessions and tokens, Docker uploads abandoned for 24 h, audit events past retention |
-| Compact blob store | Daily | Removes content files no artifact refers to (after crashes or partial restores), stale temporary files, and damaged files set aside more than 30 days ago |
+| Compact blob store | Daily | Removes content files no artifact refers to (after crashes or partial restores), except those of the last seven days, stale temporary files, and damaged files set aside more than 30 days ago. Fails without deleting anything if more than a quarter of the files look unused: then an old or empty database is probably in use. Started by hand it deletes them all |
 | Optimize database | Weekly | SQLite `VACUUM` and `ANALYZE`: reclaims space, keeps queries fast. Also recounts the running totals. Needs free disk space of about the database's size while it runs |
 | Verify blob store | Manual | Reads every stored file and compares it with its SHA-256. Damaged files are renamed to `<sha256>.damaged`; cached ones are downloaded again when needed, uploaded ones are listed for you to upload again. Reads the whole store, so it can take hours on terabytes. Run after a restore or disk trouble |
 | Rebuild hosted indexes | Manual | Regenerates APT `Release`/`Packages`, YUM `repodata` and npm package documents. Run if a client reports a broken index |

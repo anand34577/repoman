@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -35,12 +37,12 @@ type taskState struct {
 }
 
 var taskDefs = []taskDef{
-	{"cleanup", "Run cleanup policies", "Applies every repository's cleanup policy: delete assets unused for N days and keep only the newest N versions per component.", time.Hour, (*App).cleanupAll},
+	{"cleanup", "Run cleanup policies", "Applies every repository's cleanup policy: delete artifacts unused for N days and keep only the newest N versions per component.", time.Hour, (*App).cleanupAll},
 	{"purge", "Purge expired data", "Deletes expired sessions and tokens, abandoned Docker uploads, and audit events past the retention period.", time.Hour, (*App).purge},
-	{"blob-compact", "Compact blob store", "Removes content files that no asset references (e.g. after a crash) and stale temporary files.", 24 * time.Hour, (*App).compactBlobs},
+	{"blob-compact", "Compact blob store", "Removes stored files that no artifact uses anymore, for example after a crash, and old temporary files.", 24 * time.Hour, (*App).compactBlobs},
 	{"storage-snapshot", "Record storage usage", "Stores each repository's size once a day so the Storage page can chart growth, and trims download history older than 400 days.", 24 * time.Hour, (*App).storageSnapshot},
-	{"optimize-db", "Optimize database", "Runs SQLite VACUUM and ANALYZE to reclaim disk space and keep queries fast.", 7 * 24 * time.Hour, (*App).optimizeDB},
-	{"blob-verify", "Verify blob store", "Reads every stored file and compares it with its SHA-256 checksum. Damaged files are set aside: cached ones are downloaded again when needed, uploaded ones are listed so they can be uploaded again. Takes a while on a large store.", 0, (*App).verifyBlobs},
+	{"optimize-db", "Optimize database", "Compacts the database (SQLite VACUUM and ANALYZE) to free disk space and keep pages fast.", 7 * 24 * time.Hour, (*App).optimizeDB},
+	{"blob-verify", "Verify blob store", "Checks the database, reads every stored file and compares it with its SHA-256 checksum. Damaged files are set aside: cached ones are downloaded again when needed, uploaded ones are listed so they can be uploaded again. Takes a while on a large store.", 0, (*App).verifyBlobs},
 	{"deps-index", "Index package dependencies", "Reads every Maven pom, go.mod, conda package and hosted npm package to record what depends on what (the Dependents list on package pages). New uploads are indexed automatically.", 0, (*App).indexDepsAll},
 	{"rebuild-indexes", "Rebuild hosted indexes", "Regenerates apt Release/Packages, yum repodata and npm package metadata for all hosted repositories.", 0, (*App).reindexAll},
 }
@@ -58,13 +60,15 @@ func (a *App) scheduler() {
 			due := t.Every > 0 && (st == nil || (!st.Running && time.Since(time.Unix(st.LastRun, 0)) >= t.Every))
 			a.tasksMu.Unlock()
 			if due {
-				a.runTask(t.ID)
+				a.startTask(t.ID, true)
 			}
 		}
 	}
 }
 
-func (a *App) runTask(id string) error {
+func (a *App) runTask(id string) error { return a.startTask(id, false) }
+
+func (a *App) startTask(id string, scheduled bool) error {
 	var def *taskDef
 	for i := range taskDefs {
 		if taskDefs[i].ID == id {
@@ -96,6 +100,9 @@ func (a *App) runTask(id string) error {
 				err = fmt.Errorf("internal error: %v", p)
 			}
 		}()
+		if scheduled && id == "blob-compact" {
+			return a.compactBlobsAuto()
+		}
 		return def.run(a)
 	}()
 	a.tasksMu.Lock()
@@ -186,7 +193,7 @@ func (a *App) cleanupCandidates(r *Repo) ([]*Asset, error) {
 	}
 	if r.RetainVersions > 0 {
 		rows, err := a.db.Query(`SELECT component, version FROM assets WHERE repo=? AND component!='' AND version!='' AND uploader!='system'
-			GROUP BY component, version ORDER BY component, MAX(created_at) DESC`, r.Name)
+			GROUP BY component, version ORDER BY component, MAX(created_at) DESC, MAX(id) DESC`, r.Name) // id: several versions uploaded in the same second
 		if err != nil {
 			return nil, err
 		}
@@ -194,12 +201,18 @@ func (a *App) cleanupCandidates(r *Repo) ([]*Asset, error) {
 		count := map[string]int{}
 		for rows.Next() {
 			var c, v string
-			rows.Scan(&c, &v)
+			if err := rows.Scan(&c, &v); err != nil {
+				rows.Close()
+				return nil, err
+			}
 			if count[c]++; count[c] > r.RetainVersions {
 				old = append(old, [2]string{c, v})
 			}
 		}
 		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
 		for _, cv := range old {
 			list, err := a.queryAssets(`WHERE repo=? AND component=? AND version=?`, r.Name, cv[0], cv[1])
 			if err != nil {
@@ -288,22 +301,32 @@ func (a *App) cleanup(r *Repo) (int, int64, error) {
 		return 0, 0, err
 	}
 	var bytes int64
-	gone, err := a.deleteListed(list)
+	gone, err := a.deleteListed(list, true)
 	for _, x := range gone {
 		bytes += x.Size
 	}
 	return len(gone), bytes, err
 }
 
-// deleteListed deletes the given assets in steps and then updates generated metadata once.
-func (a *App) deleteListed(list []*Asset) (gone []*Asset, err error) {
+// deleteListed deletes the given assets in steps and then updates generated metadata once. With unchanged it
+// spares those that were replaced or used since they were listed: between listing and deleting, minutes can pass.
+func (a *App) deleteListed(list []*Asset, unchanged bool) (gone []*Asset, err error) {
 	for i := 0; i < len(list) && err == nil; i += deleteBatch / 2 {
-		ids := []any{}
-		for _, x := range list[i:min(i+deleteBatch/2, len(list))] {
-			ids = append(ids, x.ID)
+		part := list[i:min(i+deleteBatch/2, len(list))]
+		args := []any{}
+		for _, x := range part {
+			args = append(args, x.ID)
+		}
+		where := `id IN (` + placeholders(len(part)) + `)`
+		if unchanged {
+			a.flushDownloads()
+			where += ` AND (id, updated_at, last_downloaded) IN (VALUES ` + strings.TrimSuffix(strings.Repeat("(?,?,?),", len(part)), ",") + `)`
+			for _, x := range part {
+				args = append(args, x.ID, x.UpdatedAt, x.LastDownloaded)
+			}
 		}
 		var some []*Asset
-		some, err = a.deleteAssets(`id IN (`+placeholders(len(ids))+`)`, ids...)
+		some, err = a.deleteAssets(where, args...)
 		gone = append(gone, some...)
 	}
 	if rerr := a.afterDelete(gone); err == nil {
@@ -332,7 +355,10 @@ func (a *App) cleanupAll() (string, error) {
 		}
 		total, bytes = total+n, bytes+b
 	}
-	return fmt.Sprintf("Deleted %d assets (%s)", total, humanBytes(bytes)), errors.Join(failed...)
+	if total == 0 {
+		return "Nothing to delete", errors.Join(failed...)
+	}
+	return fmt.Sprintf("Deleted %s (%s)", counted(total, "artifact"), humanBytes(bytes)), errors.Join(failed...)
 }
 
 // ---------- maintenance ----------
@@ -379,21 +405,63 @@ func (a *App) purge() (string, error) {
 		}
 	}
 	a.authMu.Unlock()
+	if tokens+events+int64(uploads) == 0 {
+		return "Nothing had expired", nil
+	}
 	return fmt.Sprintf("Removed %d expired tokens/sessions, %d audit events, %d abandoned uploads", tokens, events, uploads), nil
 }
 
 var shaName = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-func (a *App) compactBlobs() (string, error) {
-	removed, freed, err := a.scanBlobs(true)
+// orphanGrace is how long the daily run leaves unreferenced content alone: when a slightly older database was
+// restored by mistake, everything uploaded since is still there for the right one.
+const orphanGrace = 7 * 24 * time.Hour
+
+// compactBlobsAuto is the daily run, which nobody watches. A few unreferenced files are left by crashes; many mean
+// that this is the wrong database, and deleting them would destroy the artifacts for good.
+func (a *App) compactBlobsAuto() (string, error) {
+	total, orphans := 0, 0
+	err := filepath.WalkDir(a.blobs.dir, func(p string, d fs.DirEntry, werr error) error {
+		if werr != nil || d.IsDir() || !shaName.MatchString(d.Name()) {
+			return nil
+		}
+		used := true
+		if err := a.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM assets WHERE blob=?)`, d.Name()).Scan(&used); err != nil {
+			return err
+		}
+		if total++; !used {
+			orphans++
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if orphans > 10 && orphans*4 > total {
+		return "", fmt.Errorf("%d of %d content files belong to no artifact. That many suggest that an old or empty database is in use, so nothing was deleted. "+
+			"Restore the right database, or run this task yourself to delete the files", orphans, total)
+	}
+	return a.compact(orphanGrace)
+}
+
+func (a *App) compactBlobs() (string, error) { return a.compact(0) }
+
+func (a *App) compact(grace time.Duration) (string, error) {
+	removed, freed, err := a.scanBlobs(true, grace)
 	if err == nil {
 		_, err = a.db.Exec(`DELETE FROM blob_sums WHERE NOT EXISTS (SELECT 1 FROM assets WHERE blob=blob_sums.sha)`)
 	}
-	return fmt.Sprintf("Removed %d orphaned files, freed %s", removed, humanBytes(freed)), err
+	if removed == 0 {
+		return "No unused files found", err
+	}
+	return fmt.Sprintf("Removed %s, freed %s", counted(removed, "unused file"), humanBytes(freed)), err
 }
 
 // verifyBlobs reads every content file and compares it with the checksum it is stored under.
 func (a *App) verifyBlobs() (string, error) {
+	if err := checkDatabase(a.db); err != nil {
+		return "", err
+	}
 	checked, recached, last := 0, 0, ""
 	var bad []string
 	for {
@@ -500,6 +568,13 @@ func (a *App) optimizeDB() (string, error) {
 		return "", err
 	}
 	return "Database vacuumed and analyzed", nil
+}
+
+func counted(n int, one string) string {
+	if n != 1 {
+		one += "s"
+	}
+	return strconv.Itoa(n) + " " + one
 }
 
 func humanBytes(n int64) string {

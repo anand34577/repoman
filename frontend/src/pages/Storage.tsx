@@ -4,7 +4,7 @@ import { useState, type PointerEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { api, useApi, type StorageReport } from '../api'
 import { formatInfo } from '../formats'
-import { formatBytes, LoadError, notifyError, notifyOk, PageHeader, Pager, StatStrip, usePaging } from '../util'
+import { confirmCompact, formatBytes, LoadError, notifyError, notifyOk, PageHeader, Pager, StatStrip, usePaging } from '../util'
 
 const day = (d: string) => new Date(d + 'T00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 
@@ -52,19 +52,19 @@ export default function Storage() {
 
   return (
     <>
-      <PageHeader title="Storage" description="Where the space goes, how it grows, and what could be freed. Identical files are stored once, however many repositories hold them."
+      <PageHeader title="Storage" description="Where the space goes and how it grows. Identical files are stored only once."
         action={<Group gap="xs">
           <Button variant="default" leftSection={<IconCamera size={16} />} onClick={() => run('storage-snapshot', 'Recorded today’s usage')}>Record now</Button>
-          <Button variant="default" leftSection={<IconRecycle size={16} />} onClick={() => run('blob-compact', 'Compaction started — see Scheduled tasks for the result')}>Compact now</Button>
+          <Button variant="default" leftSection={<IconRecycle size={16} />} onClick={() => confirmCompact(() => run('blob-compact', 'Started. The result appears under Scheduled tasks.'))}>Delete unused files</Button>
         </Group>} />
       <LoadError error={error} retry={reload} />
       <StatStrip stats={[
         { label: 'On disk', value: data && formatBytes(data.physical) },
-        { label: 'Counting every copy', value: data && formatBytes(data.logical) },
-        { label: 'Saved by sharing files', value: data && formatBytes(saved) },
+        { label: 'With all copies', value: data && formatBytes(data.logical) },
+        { label: 'Saved by sharing', value: data && formatBytes(saved) },
         data?.reclaimable === undefined
-          ? { label: 'Reclaimable now', value: <Button size="compact-sm" variant="light" loading={loading && scan} onClick={() => setScan(true)}>Scan for unused files</Button> }
-          : { label: 'Reclaimable now', value: formatBytes(data.reclaimable), hint: `in ${(data.orphans ?? 0).toLocaleString()} files` },
+          ? { label: 'Unused files', value: <Button size="compact-sm" variant="light" aria-label="Scan for unused files" loading={loading && scan} onClick={() => setScan(true)}>Scan</Button> }
+          : { label: 'Unused files', value: formatBytes(data.reclaimable), hint: `in ${(data.orphans ?? 0).toLocaleString()} files` },
       ]} />
 
       <Card padding="md" mb="md">
@@ -76,9 +76,9 @@ export default function Storage() {
       </Card>
 
       <Card padding={0}>
-        <Table.ScrollContainer minWidth={720}>
+        <Table.ScrollContainer minWidth={0}>
           <Table highlightOnHover verticalSpacing="xs" horizontalSpacing="md">
-            <Table.Thead><Table.Tr><Table.Th>Repository</Table.Th><Table.Th w={200}>Share</Table.Th><Table.Th ta="right">Size</Table.Th><Table.Th ta="right">Artifacts</Table.Th><Table.Th ta="right">Change ({days}d)</Table.Th><Table.Th ta="right">Quota</Table.Th></Table.Tr></Table.Thead>
+            <Table.Thead><Table.Tr><Table.Th>Repository</Table.Th><Table.Th w={200} visibleFrom="md">Share</Table.Th><Table.Th ta="right">Size</Table.Th><Table.Th ta="right" visibleFrom="sm">Artifacts</Table.Th><Table.Th ta="right" visibleFrom="sm">Change ({days}d)</Table.Th><Table.Th ta="right">Quota</Table.Th></Table.Tr></Table.Thead>
             <Table.Tbody>
               {!data && !error && Array.from({ length: 6 }, (_, i) => <Table.Tr key={i}><Table.Td colSpan={6}><Skeleton h={24} /></Table.Td></Table.Tr>)}
               {data?.repos.slice(paging.offset, paging.offset + paging.size).map((r) => {
@@ -87,10 +87,10 @@ export default function Storage() {
                 return (
                   <Table.Tr key={r.name}>
                     <Table.Td><Group gap="sm" wrap="nowrap"><Tooltip label={f.label}><ThemeIcon variant="light" color={f.color} size={28}><f.icon size={16} aria-label={f.label} /></ThemeIcon></Tooltip><Anchor component={Link} to={`/repositories/${r.name}`} size="sm" fw={500} c="var(--mantine-color-text)">{r.name}</Anchor><Text size="xs" c="dimmed">{r.type}</Text></Group></Table.Td>
-                    <Table.Td><Progress value={(r.bytes / total) * 100} size="sm" aria-label={`${r.name} share of storage`} /></Table.Td>
+                    <Table.Td visibleFrom="md"><Progress value={(r.bytes / total) * 100} size="sm" aria-label={`${r.name} share of storage`} /></Table.Td>
                     <Table.Td ta="right"><Text size="sm" style={{ whiteSpace: 'nowrap' }}>{formatBytes(r.bytes)}</Text></Table.Td>
-                    <Table.Td ta="right">{r.assets.toLocaleString()}</Table.Td>
-                    <Table.Td ta="right"><Text size="sm" c={r.growth > 0 ? undefined : 'dimmed'}>{r.growth ? `${r.growth > 0 ? '+' : '−'}${formatBytes(Math.abs(r.growth))}` : '—'}</Text></Table.Td>
+                    <Table.Td ta="right" visibleFrom="sm">{r.assets.toLocaleString()}</Table.Td>
+                    <Table.Td ta="right" visibleFrom="sm"><Text size="sm" c={r.growth > 0 ? undefined : 'dimmed'}>{r.growth ? `${r.growth > 0 ? '+' : '−'}${formatBytes(Math.abs(r.growth))}` : '—'}</Text></Table.Td>
                     <Table.Td ta="right">{r.quotaMb ? <Badge variant="light" color={pct > 90 ? 'red' : pct > 75 ? 'orange' : 'teal'}>{pct.toFixed(0)}% of {formatBytes(r.quotaMb * 1048576)}</Badge> : <Text size="sm" c="dimmed">none</Text>}</Table.Td>
                   </Table.Tr>
                 )

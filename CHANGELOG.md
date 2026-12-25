@@ -3,6 +3,46 @@
 All notable changes to RepoMan. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.11.0]
+
+### Upgrade notes
+
+- A server whose `repoman.db` is missing while `blobs/` holds files no longer starts. Before, it started empty.
+- A Docker push is refused if the registry does not have a layer the image refers to.
+
+### Added
+
+- `repoman backup DIR` copies the database and every artifact while the server runs, and checks them. Repeat it with
+  the same directory to copy only what is new.
+- The database is copied to `backups/` in the data directory before the first start of a new version, now also with
+  Docker, on Windows and for manual installs. The newest three copies stay.
+- Saving a cleanup policy first says how many artifacts it would delete.
+- The *Verify blob store* task also checks the database.
+
+### Fixed
+
+**Protection against data loss**
+
+- The daily *Compact blob store* task deleted all content when the server ran with an empty or old database, for example
+  because a volume was not mounted. It now stops if many files look unused, and always keeps those of the last seven days.
+- Two servers could use the same data directory and delete each other's files. The second one now refuses to start.
+- Uploads confirmed in the last moments before a power cut could be lost.
+- Cleanup could delete a file that was downloaded or replaced while it ran, or a layer that a Docker push had just
+  relied on. "Keep the newest versions" could pick the wrong ones among versions uploaded within the same second.
+
+**Clients**
+
+- Current versions of `huggingface_hub` could not download a whole model from a hosted Hugging Face repository.
+- Downloading a whole Hugging Face model through a proxy failed: the first answer for a file could lack its ETag, and
+  clients with Xet support tried to fetch large files from Hugging Face directly.
+
+**Web UI**
+
+- On phones, the Delete button of a package and the sizes on the Storage page were cut off.
+- Deleting a package version says how many packages depend on it.
+- Package details no longer show empty rows, and task results say "Nothing to delete" instead of listing zeros.
+- *Delete unused files* asks for confirmation.
+
 ## [1.10.3]
 
 Git LFS works, and storage quotas hold.

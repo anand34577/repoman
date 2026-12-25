@@ -3,7 +3,7 @@ import { useInterval } from '@mantine/hooks'
 import { IconAlertTriangle, IconCircleCheck, IconPlayerPlay } from '@tabler/icons-react'
 import { useEffect } from 'react'
 import { api, useApi, type Task } from '../api'
-import { fullDate, LoadError, notifyError, notifyOk, PageHeader, timeAgo } from '../util'
+import { confirmCompact, fullDate, LoadError, notifyError, notifyOk, PageHeader, timeAgo } from '../util'
 
 const took = (ms: number) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`)
 
@@ -41,7 +41,7 @@ export default function Tasks() {
                   </div>
                 </>}
               </Group>
-              <Button size="xs" variant="default" leftSection={<IconPlayerPlay size={14} />} disabled={t.running} onClick={() => run(t)} aria-label={`Run now: ${t.name}`}>Run now</Button>
+              <Button size="xs" variant="default" leftSection={<IconPlayerPlay size={14} />} disabled={t.running} onClick={() => (t.id === 'blob-compact' ? confirmCompact(() => run(t)) : run(t))} aria-label={`Run now: ${t.name}`}>Run now</Button>
             </Group>
           ))}
         </Card>

@@ -712,10 +712,20 @@ func (a *App) cleanupAPI(w http.ResponseWriter, r *http.Request, u *User) (any, 
 	if err != nil {
 		return nil, err
 	}
+	q := r.URL.Query()
+	if q.Get("dryRun") != "" { // a policy can be tried before it is saved
+		for name, v := range map[string]*int{"cleanupDays": &repo.CleanupDays, "retainVersions": &repo.RetainVersions} {
+			if q.Has(name) {
+				if *v, err = strconv.Atoi(q.Get(name)); err != nil || *v < 0 {
+					return nil, httpErr{400, name + " must be a number, 0 or more"}
+				}
+			}
+		}
+	}
 	if repo.CleanupDays <= 0 && repo.RetainVersions <= 0 {
 		return nil, httpErr{400, "no cleanup policy configured for this repository"}
 	}
-	if r.URL.Query().Get("dryRun") != "" {
+	if q.Get("dryRun") != "" {
 		list, err := a.cleanupCandidates(repo)
 		if err != nil {
 			return nil, err

@@ -9,7 +9,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -30,7 +32,7 @@ func hfNotFound(w http.ResponseWriter, p string, err error) {
 }
 
 // Hugging Face Hub: point HF_ENDPOINT at the repository URL. Served: model/dataset/space info
-// (api/<kind>/<id>[/revision/<rev>]) and files (<id>/resolve/<rev>/<file>, with datasets/ or spaces/ in front of
+// (api/<kind>/<id>[/revision/<rev>]), file lists (…/tree/<rev>, …/paths-info/<rev>) and files (<id>/resolve/<rev>/<file>, with datasets/ or spaces/ in front of
 // the id for those kinds). A proxy caches huggingface.co; a hosted repository stores files uploaded with
 // PUT <id>/resolve/main/<file> and answers every revision with its current files (it has no git history).
 
@@ -76,6 +78,10 @@ func (a *App) hfCommit(repo, id string) string {
 func (a *App) hfHandler(w http.ResponseWriter, r *http.Request, repo *Repo, p string, u *User) {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
+		if strings.Contains(p, "/xet-read-token/") || strings.Contains(p, "/xet-write-token/") {
+			hfNotFound(w, p, errNotFound) // see hfWithoutXet; an access token is nothing to cache either
+			return
+		}
 		if strings.HasPrefix(p, "api/") {
 			full := p
 			if r.URL.RawQuery != "" {
@@ -90,7 +96,7 @@ func (a *App) hfHandler(w http.ResponseWriter, r *http.Request, repo *Repo, p st
 				w.Header().Set("Link", hfLinkHostRe.ReplaceAllLiteralString(link, "<"+a.baseURL(r)+"/repository/"+repo.Name+"/"))
 			}
 			w.Header().Set("Content-Type", "application/json")
-			w.Write(data)
+			w.Write(hfWithoutXet(data))
 			return
 		}
 		if _, ok := hfMain(p); !ok || !validPath(p) {
@@ -132,7 +138,7 @@ func (a *App) hfHandler(w http.ResponseWriter, r *http.Request, repo *Repo, p st
 				var data []byte
 				if data, err = a.hfPost(r.Context(), repo, p, body, r.Header.Get("Content-Type"), 0); err == nil {
 					w.Header().Set("Content-Type", "application/json")
-					w.Write(data)
+					w.Write(hfWithoutXet(data))
 					return
 				}
 			}
@@ -226,8 +232,129 @@ func (a *App) hfPost(ctx context.Context, repo *Repo, p string, body []byte, cty
 			}
 			return nil, orNotFound(failed)
 		}
+	case "hosted":
+		target, _, ok := strings.Cut(p, "/paths-info/")
+		key, _ := hfKey(target)
+		if !ok || key == "" {
+			return nil, errNotFound
+		}
+		var paths []string
+		if strings.HasPrefix(ctype, "application/json") {
+			var req struct{ Paths []string }
+			if json.Unmarshal(body, &req) != nil {
+				return nil, httpErr{http.StatusBadRequest, "invalid request"}
+			}
+			paths = req.Paths
+		} else if form, err := url.ParseQuery(string(body)); err == nil {
+			paths = form["paths"]
+		}
+		all, err := a.hfTree(repo, key, "", true)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(slices.DeleteFunc(all, func(e hfEntry) bool { return !slices.Contains(paths, e.Path) }))
 	}
 	return nil, errNotFound
+}
+
+// hfKey turns api/<kind>/<id> into the folder a hosted repository stores that model, dataset or space under.
+func hfKey(p string) (key, id string) {
+	kind, id, ok := strings.Cut(strings.TrimPrefix(p, "api/"), "/")
+	switch {
+	case !ok || id == "":
+		return "", ""
+	case kind == "models":
+		return id, id
+	case kind == "datasets", kind == "spaces":
+		return kind + "/" + id, id
+	}
+	return "", ""
+}
+
+// hfEntry is a file or folder as the Hub API lists it.
+type hfEntry struct {
+	Type string `json:"type"`
+	OID  string `json:"oid"`
+	Size int64  `json:"size"`
+	Path string `json:"path"`
+	LFS  *hfLFS `json:"lfs,omitempty"`
+}
+
+type hfLFS struct { // with the SHA-256, clients can verify what they downloaded
+	OID         string `json:"oid"`
+	Size        int64  `json:"size"`
+	PointerSize int    `json:"pointerSize"`
+}
+
+// hfWithoutXet removes the Xet hashes from a file list. A client that sees one fetches the file from the Hub's
+// storage servers directly, past the cache and the firewall; without it, it downloads the file from here.
+func hfWithoutXet(data []byte) []byte {
+	if !bytes.Contains(data, []byte(`"xetHash"`)) {
+		return data
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var doc any
+	if dec.Decode(&doc) != nil {
+		return data
+	}
+	var clean func(any)
+	clean = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			delete(v, "xetHash")
+			for _, x := range v {
+				clean(x)
+			}
+		case []any:
+			for _, x := range v {
+				clean(x)
+			}
+		}
+	}
+	clean(doc)
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return data
+	}
+	return out
+}
+
+// hfTree lists the files and folders below dir ("" = all) that a hosted repository has for a model.
+func (a *App) hfTree(repo *Repo, key, dir string, recursive bool) ([]hfEntry, error) {
+	root := key + "/resolve/main/"
+	under := root
+	if dir != "" {
+		under += dir + "/"
+	}
+	list, err := a.assetsUnder(repo.Name, under)
+	if err != nil {
+		return nil, err
+	}
+	if len(list) == 0 {
+		return nil, errNotFound
+	}
+	out, folders := []hfEntry{}, map[string]bool{}
+	for _, x := range list {
+		file, rel := strings.TrimPrefix(x.Path, root), strings.TrimPrefix(x.Path, under)
+		nested := false
+		for i, c := range rel { // the folders on the way to the file
+			if c != '/' {
+				continue
+			}
+			f := strings.TrimPrefix(under+rel[:i], root)
+			if !folders[f] && (recursive || !nested) {
+				folders[f] = true
+				sum := sha1.Sum([]byte(f))
+				out = append(out, hfEntry{Type: "directory", OID: hex.EncodeToString(sum[:]), Path: f})
+			}
+			nested = true
+		}
+		if recursive || !nested {
+			out = append(out, hfEntry{Type: "file", OID: x.Blob[:40], Size: x.Size, Path: file, LFS: &hfLFS{x.Blob, x.Size, 134}})
+		}
+	}
+	return out, nil
 }
 
 // hfProxyGet fetches a file through a proxy. The client first asks for <id>/resolve/main/<file> and then for the same
@@ -271,7 +398,7 @@ func (a *App) hfProxyGet(ctx context.Context, repo *Repo, p string) (*Asset, err
 	return a.proxyGet(ctx, repo, p, nil)
 }
 
-// hfInfo answers api/<kind>/<id>[/revision/<rev>] (p may carry a query string, which only a proxy passes on).
+// hfInfo answers api/<kind>/<id>[/revision/<rev>] and api/<kind>/<id>/tree/<rev>[/<folder>] (p may carry a query string, which only a proxy passes on).
 func (a *App) hfInfo(ctx context.Context, repo *Repo, p string, depth int) (data []byte, link string, err error) {
 	switch repo.Type {
 	case "proxy":
@@ -295,15 +422,25 @@ func (a *App) hfInfo(ctx context.Context, repo *Repo, p string, depth int) (data
 		}
 		return nil, "", errNotFound
 	}
-	path, _, _ := strings.Cut(p, "?")
-	kind, id, ok := strings.Cut(strings.TrimPrefix(path, "api/"), "/")
-	id, _, _ = strings.Cut(id, "/revision/")
-	if !ok || id == "" || (kind != "models" && kind != "datasets" && kind != "spaces") {
-		return nil, "", errNotFound
+	path, query, _ := strings.Cut(p, "?")
+	if target, rest, ok := strings.Cut(path, "/tree/"); ok {
+		key, _ := hfKey(target)
+		if key == "" {
+			return nil, "", errNotFound
+		}
+		_, dir, _ := strings.Cut(rest, "/")
+		q, _ := url.ParseQuery(query)
+		tree, err := a.hfTree(repo, key, strings.Trim(dir, "/"), strings.EqualFold(q.Get("recursive"), "true"))
+		if err != nil {
+			return nil, "", err
+		}
+		data, err = json.Marshal(tree)
+		return data, "", err
 	}
-	key := id
-	if kind != "models" {
-		key = kind + "/" + id
+	path, _, _ = strings.Cut(path, "/revision/")
+	key, id := hfKey(path)
+	if key == "" {
+		return nil, "", errNotFound
 	}
 	list, err := a.assetsUnder(repo.Name, key+"/resolve/main/")
 	if err != nil || len(list) == 0 {
