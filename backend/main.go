@@ -6,7 +6,6 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/tls"
-	"database/sql"
 	"flag"
 	"fmt"
 	"io"
@@ -39,7 +38,7 @@ var (
 
 type App struct {
 	cfg     Config
-	db      *sql.DB
+	db      *DB
 	blobs   *Blobs
 	dataDir string
 	uploads string // docker chunked-upload scratch dir

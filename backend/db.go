@@ -184,7 +184,7 @@ INSERT INTO assets_fts(assets_fts) VALUES('rebuild');
 
 // ensureSearchIndex creates and fills the search index on the first start with this version. Search
 // works without it (by scanning), so a failure here is reported and not fatal.
-func ensureSearchIndex(db *sql.DB) bool {
+func ensureSearchIndex(db *DB) bool {
 	var n int
 	if db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name='assets_fts'`).Scan(&n) == nil && n > 0 {
 		return true
@@ -207,15 +207,16 @@ func ensureSearchIndex(db *sql.DB) bool {
 	return true
 }
 
-func openDB(file string) (*sql.DB, error) {
+func openDB(file string) (*DB, error) {
 	// every transaction here writes, so it takes the write lock when it begins and waits its turn: one that starts as a
 	// reader fails at once ("database is locked") when somebody else commits before its first write
 	// synchronous FULL: an upload that was confirmed is still there after a power cut
 	dsn := "file:" + filepath.ToSlash(file) + "?_txlock=immediate&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=synchronous(FULL)"
-	db, err := sql.Open("sqlite", dsn)
+	conn, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
+	db := &DB{DB: conn}
 	if _, err := db.Exec(schema); err != nil {
 		return nil, err
 	}
