@@ -502,3 +502,53 @@ func TestHuggingFaceListsCarryNoXetHash(t *testing.T) {
 	}
 	e.must("no storage token", 404, "GET", "/repository/hfp/api/models/o/m/xet-read-token/main", nil, "admin:admin123")
 }
+
+// Everybody who wants to write gets a turn, however busy the others are.
+func TestWritersTakeTurns(t *testing.T) {
+	e := newEnv(t)
+	stop := make(chan bool)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					tx, err := e.a.db.Begin()
+					if err != nil {
+						t.Error("busy writer:", err)
+						continue
+					}
+					tx.Exec(`INSERT INTO settings(key, value) VALUES('noise', '1') ON CONFLICT(key) DO UPDATE SET value=value+1`)
+					time.Sleep(5 * time.Millisecond) // a slow disk
+					tx.Commit()
+				}
+			}
+		}()
+	}
+	var longest time.Duration
+	for i := range 40 {
+		time.Sleep(10 * time.Millisecond) // others get in between
+		start := time.Now()
+		tx, err := e.a.db.Begin()
+		if err != nil {
+			t.Error("transaction:", err)
+			continue
+		}
+		tx.Exec(`INSERT INTO settings(key, value) VALUES(?, '1')`, fmt.Sprint("mine", i))
+		if err := tx.Commit(); err != nil {
+			t.Error(err)
+		}
+		tx.Rollback() // as the deferred ones do: must not give up somebody else's turn
+		longest = max(longest, time.Since(start))
+	}
+	close(stop)
+	wg.Wait()
+	t.Log("longest wait", longest)
+	if longest > time.Second { // eight others at some 10 ms each
+		t.Error("a writer waited too long")
+	}
+}

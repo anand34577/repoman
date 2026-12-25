@@ -1,7 +1,6 @@
 package main
 
 import (
-	"database/sql"
 	"fmt"
 	"log"
 	"strings"
@@ -81,7 +80,7 @@ END;
 }
 
 // announceUpgrade says why the first start with this version takes longer on a large database.
-func announceUpgrade(db *sql.DB) {
+func announceUpgrade(db *DB) {
 	var done, n int
 	db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name='assets_totals_downloads'`).Scan(&done)
 	db.QueryRow(`SELECT COUNT(*) FROM assets`).Scan(&n)
@@ -91,7 +90,7 @@ func announceUpgrade(db *sql.DB) {
 }
 
 // ensureTotals creates and fills the running totals on the first start with this version.
-func ensureTotals(db *sql.DB) error {
+func ensureTotals(db *DB) error {
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='assets_totals_downloads'`).Scan(&n); err != nil || n > 0 {
 		return err
@@ -106,7 +105,7 @@ func (a *App) recountTotals() error {
 	return inTx(a.db, totalsFill)
 }
 
-func inTx(db *sql.DB, statements string) error {
+func inTx(db *DB, statements string) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err

@@ -459,7 +459,7 @@ func (a *App) compact(grace time.Duration) (string, error) {
 
 // verifyBlobs reads every content file and compares it with the checksum it is stored under.
 func (a *App) verifyBlobs() (string, error) {
-	if err := checkDatabase(a.db); err != nil {
+	if err := checkDatabase(a.db.DB); err != nil {
 		return "", err
 	}
 	checked, recached, last := 0, 0, ""
