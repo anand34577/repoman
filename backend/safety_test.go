@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -451,4 +452,53 @@ func TestCleanupPolicyCanBeTriedFirst(t *testing.T) {
 	if r, _ := e.a.getRepo("maven-releases"); r.RetainVersions != 0 {
 		t.Fatal("trying a policy saved it")
 	}
+}
+
+// The first request for a file, by branch or by commit, is answered while the proxy still downloads it.
+// huggingface_hub refuses such an answer without commit, ETag or size.
+func TestHuggingFaceFirstAnswerIsComplete(t *testing.T) {
+	e := newEnv(t)
+	commit := strings.Repeat("ab", 20)
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Repo-Commit", commit)
+		w.Header().Set("ETag", `"up-etag"`)
+		if strings.HasSuffix(r.URL.Path, "sized.txt") {
+			w.Header().Set("Content-Length", "10")
+		}
+		w.Write([]byte("hello"))
+		w.(http.Flusher).Flush() // without a length: chunked
+		time.Sleep(200 * time.Millisecond)
+		w.Write([]byte("world"))
+	}))
+	defer hub.Close()
+	e.must("proxy", 200, "POST", "/api/repositories", jsonBody(map[string]any{"name": "hfp", "format": "huggingface", "type": "proxy", "remoteUrl": hub.URL}), "admin:admin123")
+	for _, rev := range []string{"main", commit} {
+		for _, f := range []string{"sized.txt", "chunked.txt"} {
+			for range 2 { // while downloading, then from the cache
+				c, _, h := e.req("HEAD", "/repository/hfp/org/"+rev[:4]+"/resolve/"+rev+"/"+f, nil, "admin:admin123")
+				if c != 200 || h.Get("ETag") != `"up-etag"` || h.Get("X-Repo-Commit") != commit || h.Get("Content-Length") != "10" {
+					t.Errorf("%s %s: %d %v", rev, f, c, h)
+				}
+			}
+		}
+	}
+}
+
+// With a Xet hash in the file list, clients fetch large files from the Hub's storage servers instead of the proxy.
+func TestHuggingFaceListsCarryNoXetHash(t *testing.T) {
+	e := newEnv(t)
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`[{"type":"file","path":"m.bin","size":12345678901234567,"xetHash":"abc","lfs":{"oid":"def"}}]`))
+	}))
+	defer hub.Close()
+	e.must("proxy", 200, "POST", "/api/repositories", jsonBody(map[string]any{"name": "hfp", "format": "huggingface", "type": "proxy", "remoteUrl": hub.URL}), "admin:admin123")
+	for _, b := range []string{
+		e.must("tree", 200, "GET", "/repository/hfp/api/models/o/m/tree/main?recursive=true", nil, "admin:admin123"),
+		e.must("paths-info", 200, "POST", "/repository/hfp/api/models/o/m/paths-info/main", strings.NewReader(`{"paths":["m.bin"]}`), "admin:admin123", "Content-Type", "application/json"),
+	} {
+		if strings.Contains(b, "xetHash") || !strings.Contains(b, `"size":12345678901234567`) || !strings.Contains(b, `"oid":"def"`) {
+			t.Error(b)
+		}
+	}
+	e.must("no storage token", 404, "GET", "/repository/hfp/api/models/o/m/xet-read-token/main", nil, "admin:admin123")
 }

@@ -202,7 +202,7 @@ check_huggingface() {
   python3 -m venv venv && venv/bin/pip -q install huggingface_hub
   export HF_TOKEN=$TOKEN HF_HOME=$PWD/home HF_HUB_DISABLE_TELEMETRY=1
   HF_ENDPOINT=$BASE/repository/hf venv/bin/python -c 'from huggingface_hub import snapshot_download as d; import json; assert json.load(open(d("acme/my-model")+"/onnx/config.json"))["model_type"]=="acme"'
-  HF_ENDPOINT=$BASE/repository/hf-proxy venv/bin/python -c 'from huggingface_hub import snapshot_download as d; import os; assert os.listdir(d("hf-internal-testing/tiny-random-bert", allow_patterns="*.json"))'
+  HF_ENDPOINT=$BASE/repository/hf-proxy venv/bin/python -c 'from huggingface_hub import snapshot_download as d; import os; assert os.path.getsize(d("hf-internal-testing/tiny-random-bert")+"/model.safetensors") > 100000'
   HF_ENDPOINT=$BASE/repository/hf-proxy venv/bin/python -c 'from huggingface_hub import hf_hub_download as d; import json; json.load(open(d("hf-internal-testing/tiny-random-bert","config.json")))'
 }
 

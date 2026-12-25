@@ -78,6 +78,10 @@ func (a *App) hfCommit(repo, id string) string {
 func (a *App) hfHandler(w http.ResponseWriter, r *http.Request, repo *Repo, p string, u *User) {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
+		if strings.Contains(p, "/xet-read-token/") || strings.Contains(p, "/xet-write-token/") {
+			hfNotFound(w, p, errNotFound) // see hfWithoutXet; an access token is nothing to cache either
+			return
+		}
 		if strings.HasPrefix(p, "api/") {
 			full := p
 			if r.URL.RawQuery != "" {
@@ -92,7 +96,7 @@ func (a *App) hfHandler(w http.ResponseWriter, r *http.Request, repo *Repo, p st
 				w.Header().Set("Link", hfLinkHostRe.ReplaceAllLiteralString(link, "<"+a.baseURL(r)+"/repository/"+repo.Name+"/"))
 			}
 			w.Header().Set("Content-Type", "application/json")
-			w.Write(data)
+			w.Write(hfWithoutXet(data))
 			return
 		}
 		if _, ok := hfMain(p); !ok || !validPath(p) {
@@ -134,7 +138,7 @@ func (a *App) hfHandler(w http.ResponseWriter, r *http.Request, repo *Repo, p st
 				var data []byte
 				if data, err = a.hfPost(r.Context(), repo, p, body, r.Header.Get("Content-Type"), 0); err == nil {
 					w.Header().Set("Content-Type", "application/json")
-					w.Write(data)
+					w.Write(hfWithoutXet(data))
 					return
 				}
 			}
@@ -280,6 +284,40 @@ type hfLFS struct { // with the SHA-256, clients can verify what they downloaded
 	OID         string `json:"oid"`
 	Size        int64  `json:"size"`
 	PointerSize int    `json:"pointerSize"`
+}
+
+// hfWithoutXet removes the Xet hashes from a file list. A client that sees one fetches the file from the Hub's
+// storage servers directly, past the cache and the firewall; without it, it downloads the file from here.
+func hfWithoutXet(data []byte) []byte {
+	if !bytes.Contains(data, []byte(`"xetHash"`)) {
+		return data
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var doc any
+	if dec.Decode(&doc) != nil {
+		return data
+	}
+	var clean func(any)
+	clean = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			delete(v, "xetHash")
+			for _, x := range v {
+				clean(x)
+			}
+		case []any:
+			for _, x := range v {
+				clean(x)
+			}
+		}
+	}
+	clean(doc)
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return data
+	}
+	return out
 }
 
 // hfTree lists the files and folders below dir ("" = all) that a hosted repository has for a model.

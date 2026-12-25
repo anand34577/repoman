@@ -33,6 +33,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 **Clients**
 
 - Current versions of `huggingface_hub` could not download a whole model from a hosted Hugging Face repository.
+- Downloading a whole Hugging Face model through a proxy failed: the first answer for a file could lack its ETag, and
+  clients with Xet support tried to fetch large files from Hugging Face directly.
 
 **Web UI**
 
