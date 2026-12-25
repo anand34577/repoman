@@ -114,6 +114,8 @@ Without cleanup, proxies grow forever. Two rules, combinable, per repository:
 | **Delete if unused for (days)** | Files neither downloaded nor updated for N days. Ideal for proxies and snapshot repositories |
 | **Keep latest versions** | For each component, all but the N most recently published versions. Ideal for CI-published packages |
 
+- Saving a policy that matches artifacts first says how many it would delete, and asks.
+- Artifacts downloaded or replaced while a cleanup runs are kept.
 - **Preview cleanup…** (the repository's action menu) shows exactly what would be removed and how much space
   that frees, and lets you run it at once. Nothing is deleted by the preview itself.
 - Otherwise policies are applied hourly by the *Run cleanup policies* task.
@@ -307,6 +309,8 @@ Good to know:
 - **Kubernetes**: create a pull secret (`kubectl create secret docker-registry …`) and reference it in
   `imagePullSecrets`; with anonymous access on and a non-private repository, no secret is needed.
 - **Reverse proxy** in front: disable the body size limit and request buffering, or pushes fail with *413* or stall.
+- **Every layer must be stored** before its image: a manifest that refers to a missing one is refused with
+  `MANIFEST_BLOB_UNKNOWN`. Push again; the client then uploads the layer.
 - Interrupted pushes leave partial uploads behind; they are removed automatically after 24 hours.
 - `docker search` is not available. The catalog (`/v2/_catalog`) lists the images present in the Docker
   repositories you can read — pushed ones and those already cached by proxies — not everything that exists upstream.
@@ -351,6 +355,7 @@ Good to know:
   The `.info` file is generated. Versions must be canonical semantic versions (`v1.2.3`, `v1.2.3-rc.1`);
   anything else is rejected with *400*. Upper-case letters in module paths use Go's escaped form
   (`github.com/!azure/…`). Major versions ≥ 2 include the suffix in the path (`…/lib/v2/@v/v2.0.0.zip`).
+- **Without HTTPS** the `go` command sends no credentials, so these repositories must allow anonymous access.
 - **Groups** merge version lists; `@latest` prefers the highest release over pre-releases.
 
 ## APT
@@ -381,7 +386,8 @@ Good to know:
   distributions (`bookworm`, `noble`), create one hosted repository each.
 - Uploads must be valid `.deb` files; anything else is rejected with *400*. Source packages are not supported.
 - **Credentials** when anonymous access is off — `/etc/apt/auth.conf.d/repoman.conf`
-  (`machine repo.example.com login alice password rm_your_token`), mode 0600.
+  (`machine repo.example.com login alice password rm_your_token`), mode 0600. For a server without HTTPS write
+  `machine http://repo.example.com:8081`; apt sends no credentials over plain HTTP otherwise.
 - **Proxy**: point the proxy at the archive root (the URL containing `dists/` and `pool/`), and use it in
   `sources.list` in place of the original mirror, with the distribution's own codename and components.
   Signatures are upstream's, so no extra key is needed.
